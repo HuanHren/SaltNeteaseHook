@@ -6,9 +6,9 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.test.runTest
 import local.salt.netease.ncmapi.error.NcmException
 import local.salt.netease.ncmapi.transport.NcmLogger
@@ -92,16 +92,16 @@ class TransportTest {
     }
 
     @Test
-    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
     fun cancellationIsPropagatedAndNotRetried() = runTest {
         var calls = 0
+        val started = CompletableDeferred<Unit>()
         val transport = mockTransport(MockEngine {
             calls++
-            delay(60_000)
-            respond("""{"code":200}""")
+            started.complete(Unit)
+            awaitCancellation()
         })
         val pending = async { transport.request(NcmRequest("/weapi/test")) }
-        runCurrent()
+        started.await()
         pending.cancel()
         assertFailsWith<CancellationException> { pending.await() }
         assertEquals(1, calls)

@@ -8,6 +8,7 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
+import local.salt.netease.ncmapi.model.QrChallenge
 import local.salt.netease.ui.data.BridgeRepository
 import local.salt.netease.ui.data.FakeBridgeRepository
 import local.salt.netease.ui.model.QrLoginUiState
@@ -25,7 +26,7 @@ class MineViewModelTest {
     private fun login(poll: suspend () -> QrLoginUiState) = MineViewModel(
         object : BridgeRepository by FakeBridgeRepository() {
             override suspend fun createQrChallenge() =
-                QrLoginUiState(key = "test", qrUrl = "test-url", waiting = true)
+                QrLoginUiState(challenge = QrChallenge("test", "test-url"), waiting = true)
             override suspend fun pollQrChallenge(state: QrLoginUiState) = poll()
         },
     )
@@ -38,7 +39,7 @@ class MineViewModelTest {
         assertNotNull(result.error)
         assertFalse(result.waiting)
         assertNull(result.qrUrl)
-        assertNull(result.key)
+        assertNull(result.challenge)
     }
 
     @Test fun cancellingInFlightPollDoesNotRestoreStaleQr() = runTest {

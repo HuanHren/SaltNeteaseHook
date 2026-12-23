@@ -172,14 +172,12 @@ fun MineScreen(
 
 @Composable
 private fun QrLoginSection(state: QrLoginUiState, onStartQr: () -> Unit, onStopQr: () -> Unit) {
-    if (state.key == null && !state.waiting && !state.expired && state.error == null) return
+    if (!state.waiting && !state.expired && state.error == null) return
     Text(text = state.error ?: state.status, color = SaltTheme.colors.subText)
-    if (state.qrUrl != null) {
-        QrImage(value = state.qrUrl)
-    }
     if (state.waiting) {
+        state.qrUrl?.let { QrImage(value = it) }
         Button(onClick = onStopQr, text = "取消", appearance = ButtonAppearance.Subtle)
-    } else if (state.expired) {
+    } else {
         Button(onClick = onStartQr, text = "刷新二维码")
     }
 }

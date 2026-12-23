@@ -4,6 +4,19 @@ import local.salt.netease.ncmapi.error.NcmException
 import java.io.IOException
 
 object ErrorMapper {
+    fun qrMessage(error: Throwable): String {
+        if (error is NcmException) {
+            val code = error.businessCode ?: error.httpStatus
+            return when (code) {
+                8821 -> "网易云未批准本次登录（8821）。请检查网易云音乐 App 的安全提示，或改用其他登录方式。"
+                null -> message(error)
+                else -> "扫码登录未完成（$code）。" + message(error)
+            }
+        }
+        // A client exception can contain the full polling URL, including the QR key.
+        return if (error is IOException) message(error) else "扫码登录失败，请刷新二维码"
+    }
+
     fun message(error: Throwable): String = when (error) {
         is NcmException -> when (error.kind) {
             NcmException.Kind.NETWORK, NcmException.Kind.TIMEOUT -> "网络连接失败，请检查后重试"

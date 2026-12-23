@@ -69,7 +69,10 @@ class PreviewBridgeRepository : BridgeRepository {
     override suspend fun addSongsToPlaylist(id: Long, songs: List<SongUi>) = Unit
     override suspend fun removeSongsFromPlaylist(id: Long, songs: List<SongUi>) = Unit
     override suspend fun loginWithCookie(raw: String) = account.value!!
-    override suspend fun createQrChallenge() = QrLoginUiState(key = "preview", qrUrl = "https://example.com", waiting = true)
+    override suspend fun createQrChallenge() = QrLoginUiState(
+        challenge = local.salt.netease.ncmapi.model.QrChallenge("preview", "https://example.com"),
+        waiting = true,
+    )
     override suspend fun pollQrChallenge(state: QrLoginUiState) = state.copy(status = "等待扫码…")
     override suspend fun logout() = Unit
     override suspend fun refreshAccount(): AccountUi? = account.value

@@ -2,8 +2,10 @@ package local.salt.netease.ui
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -65,6 +67,7 @@ class MineViewModel(
 
     fun loginCookie(raw: String) {
         if (mutableState.value.accountLoading) return
+        stopQrLogin()
         mutableState.value = mutableState.value.copy(accountLoading = true, accountError = null)
         viewModelScope.launch {
             val result = runCatching { repository.loginWithCookie(raw) }
@@ -77,27 +80,30 @@ class MineViewModel(
     }
 
     fun startQrLogin() {
+        if (mutableState.value.accountLoading) return
         qrJob?.cancel()
         mutableState.value = mutableState.value.copy(
+            accountError = null,
             qrLogin = QrLoginUiState(status = "正在生成二维码…", waiting = true)
         )
         qrJob = viewModelScope.launch {
-            var state = runCatching { repository.createQrChallenge() }.getOrElse {
-                mutableState.value = mutableState.value.copy(
-                    qrLogin = QrLoginUiState(status = "生成失败", error = ErrorMapper.message(it))
-                )
-                return@launch
-            }
-            mutableState.value = mutableState.value.copy(qrLogin = state)
-            while (state.waiting) {
-                state = runCatching { repository.pollQrChallenge(state) }.getOrElse {
-                    mutableState.value = mutableState.value.copy(
-                        qrLogin = state.copy(waiting = false, error = ErrorMapper.message(it))
-                    )
-                    return@launch
-                }
+            try {
+                var state = repository.createQrChallenge()
+                ensureActive()
                 mutableState.value = mutableState.value.copy(qrLogin = state)
-                if (state.waiting) delay(2_000)
+                while (state.waiting) {
+                    state = repository.pollQrChallenge(state)
+                    ensureActive()
+                    mutableState.value = mutableState.value.copy(qrLogin = state)
+                    if (state.waiting) delay(2_000)
+                }
+            } catch (cancel: CancellationException) {
+                throw cancel
+            } catch (error: Exception) {
+                ensureActive()
+                mutableState.value = mutableState.value.copy(
+                    qrLogin = QrLoginUiState(error = ErrorMapper.qrMessage(error))
+                )
             }
         }
     }

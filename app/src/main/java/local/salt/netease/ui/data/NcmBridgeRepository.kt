@@ -2,6 +2,8 @@ package local.salt.netease.ui.data
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
+import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -12,11 +14,11 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import local.salt.netease.ncmapi.NeteaseClient
+import local.salt.netease.ncmapi.transport.NcmLogger
 import local.salt.netease.ncmapi.model.Album
 import local.salt.netease.ncmapi.model.Artist
 import local.salt.netease.ncmapi.model.AudioLevel
 import local.salt.netease.ncmapi.model.PlaylistBrief
-import local.salt.netease.ncmapi.model.QrChallenge
 import local.salt.netease.ncmapi.model.QrStatus
 import local.salt.netease.ncmapi.model.SearchResults
 import local.salt.netease.ncmapi.model.Song
@@ -206,21 +208,20 @@ class NcmBridgeRepository private constructor(
 
     override suspend fun createQrChallenge(): QrLoginUiState {
         val challenge = client.account.createQrChallenge()
-        return QrLoginUiState(key = challenge.key, qrUrl = challenge.loginUrl, status = "请使用网易云扫码", waiting = true)
+        return QrLoginUiState(challenge = challenge, status = "请使用网易云扫码", waiting = true)
     }
 
     override suspend fun pollQrChallenge(state: QrLoginUiState): QrLoginUiState {
-        val key = requireNotNull(state.key) { "QR challenge is missing" }
-        val result = client.account.pollQr(QrChallenge(key, state.qrUrl.orEmpty()))
+        val result = client.account.pollQr(requireNotNull(state.challenge))
         return when (result.status) {
             QrStatus.WAITING -> state.copy(status = "等待扫码…")
             QrStatus.SCANNED -> state.copy(status = "已扫码，请在网易云确认")
             QrStatus.CONFIRMED -> {
                 val profile = client.account.profile()
                 mutableAccount.value = profile.toUi()
-                state.copy(status = "登录成功", waiting = false)
+                QrLoginUiState(status = "登录成功")
             }
-            QrStatus.EXPIRED -> state.copy(status = "二维码已过期，请刷新", waiting = false, expired = true)
+            QrStatus.EXPIRED -> QrLoginUiState(status = "二维码已过期，请刷新", expired = true)
         }
     }
 
@@ -374,10 +375,21 @@ class NcmBridgeRepository private constructor(
     companion object {
         @Volatile private var instance: NcmBridgeRepository? = null
 
+        private val qrLogger = object : NcmLogger {
+            private val status = Regex("""NCM (/weapi/login/qrcode/unikey/|/api/login/qrcode/client/login|/weapi/nuser/account/get/) attempt=\d+ http=\d+ code=-?\d+""")
+            override fun debug(message: String) {
+                if (status.matches(message)) Log.d("SaltNeteaseQr", message)
+            }
+            override fun warn(message: String) = Unit
+        }
+
         fun get(context: Context): NcmBridgeRepository = instance ?: synchronized(this) {
             instance ?: NcmBridgeRepository(
                 appContext = context.applicationContext,
-                client = NeteaseClient.create(context),
+                client = NeteaseClient.create(context, logger =
+                    if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) qrLogger
+                    else NcmLogger.None
+                ),
             ).also { instance = it }
         }
     }

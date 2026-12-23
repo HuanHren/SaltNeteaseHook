@@ -1,6 +1,7 @@
 package local.salt.netease.ui.model
 
 import local.salt.netease.playback.PlaybackState
+import local.salt.netease.ncmapi.model.QrChallenge
 import kotlinx.serialization.Serializable
 
 enum class Destination(val label: String) {
@@ -195,13 +196,14 @@ data class MineUiState(
 )
 
 data class QrLoginUiState(
-    val key: String? = null,
-    val qrUrl: String? = null,
+    val challenge: QrChallenge? = null,
     val status: String = "未开始",
     val waiting: Boolean = false,
     val expired: Boolean = false,
     val error: String? = null
-)
+) {
+    val qrUrl: String? get() = challenge?.loginUrl
+}
 
 data class LyricPreviewUi(
     val original: String? = null,
