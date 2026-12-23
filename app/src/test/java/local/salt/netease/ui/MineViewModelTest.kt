@@ -1,0 +1,53 @@
+package local.salt.netease.ui
+
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.test.setMain
+import local.salt.netease.ui.data.BridgeRepository
+import local.salt.netease.ui.data.FakeBridgeRepository
+import local.salt.netease.ui.model.QrLoginUiState
+import org.junit.After
+import org.junit.Assert.*
+import org.junit.Before
+import org.junit.Test
+import java.io.IOException
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class MineViewModelTest {
+    @Before fun setUp() = Dispatchers.setMain(StandardTestDispatcher())
+    @After fun tearDown() = Dispatchers.resetMain()
+
+    private fun login(poll: suspend () -> QrLoginUiState) = MineViewModel(
+        object : BridgeRepository by FakeBridgeRepository() {
+            override suspend fun createQrChallenge() =
+                QrLoginUiState(key = "test", qrUrl = "test-url", waiting = true)
+            override suspend fun pollQrChallenge(state: QrLoginUiState) = poll()
+        },
+    )
+
+    @Test fun failedPollClearsUnusableQrCode() = runTest {
+        val vm = login { throw IOException() }
+        vm.startQrLogin()
+        runCurrent()
+        val result = vm.state.value.qrLogin
+        assertNotNull(result.error)
+        assertFalse(result.waiting)
+        assertNull(result.qrUrl)
+        assertNull(result.key)
+    }
+
+    @Test fun cancellingInFlightPollDoesNotRestoreStaleQr() = runTest {
+        val vm = login { awaitCancellation() }
+        vm.startQrLogin()
+        runCurrent()
+        assertTrue(vm.state.value.qrLogin.waiting)
+        vm.stopQrLogin()
+        runCurrent()
+        assertEquals(QrLoginUiState(), vm.state.value.qrLogin)
+    }
+}

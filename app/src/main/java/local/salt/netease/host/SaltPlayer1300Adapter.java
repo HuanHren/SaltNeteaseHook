@@ -1,0 +1,381 @@
+package local.salt.netease.host;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.os.Handler;
+import android.os.Looper;
+
+import java.lang.reflect.Method;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.concurrent.CopyOnWriteArrayList;
+
+import de.robv.android.xposed.XposedBridge;
+import de.robv.android.xposed.XposedHelpers;
+import local.salt.netease.playback.HostAdapter;
+import local.salt.netease.playback.HostCapabilities;
+import local.salt.netease.playback.QueueEntry;
+import local.salt.netease.playback.QueueSnapshot;
+import local.salt.netease.diagnostics.PlaybackDiagnostics;
+
+/** Android/Xposed boundary; request recovery and receipt rules live in HostRecoveryController. */
+public class SaltPlayer1300Adapter implements HostAdapter {
+    private static final String TARGET_PACKAGE = "com.salt.music";
+    private static final String MUSIC_SERVICE = "com.salt.music.service.MusicService";
+    private static final CopyOnWriteArrayList<SaltPlayer1300Adapter> ACTIVE_ADAPTERS =
+            new CopyOnWriteArrayList<>();
+
+    private final Context context;
+    private final Handler mainHandler;
+    private final RealHost host;
+    private final HostRecoveryController recovery;
+    private volatile boolean closed;
+    private int requestGeneration;
+
+    public SaltPlayer1300Adapter(Context context) {
+        Context applicationContext = context.getApplicationContext();
+        this.context = applicationContext == null ? context : applicationContext;
+        this.mainHandler = new Handler(Looper.getMainLooper());
+        this.host = new RealHost(this.context, context.getClassLoader());
+        this.recovery = new HostRecoveryController(host);
+        ACTIVE_ADAPTERS.addIfAbsent(this);
+        PlaybackDiagnostics.success(null, null,
+                PlaybackDiagnostics.Stage.HOST_ADAPTER_INITIALIZED, 0L,
+                "adapter=SaltPlayer1300Adapter");
+    }
+
+    @Override
+    public HostCapabilities getCapabilities() {
+        return recovery.getCapabilities();
+    }
+
+    @Override
+    public void submit(QueueSnapshot snapshot, Callback callback) {
+        int generation = ++requestGeneration;
+        post(adapter -> adapter.recovery.submit(snapshot, callback));
+        pollReadiness(generation, 0);
+    }
+
+    @Override
+    public void cancel(String requestId) {
+        requestGeneration++;
+        post(adapter -> adapter.recovery.cancel(requestId));
+    }
+
+    @Override
+    public void toggle() {
+        control("com.salt.music.play_or_pause");
+    }
+
+    @Override
+    public void next() {
+        control("com.salt.music.next");
+    }
+
+    @Override
+    public void previous() {
+        control("com.salt.music.previous");
+    }
+
+    @Override
+    public void pause() {
+        try {
+            host.pause();
+        } catch (Throwable error) {
+            throw new IllegalStateException("无法暂停椒盐原生播放", error);
+        }
+    }
+
+    public void setQueueMode(int mode) {
+        try {
+            host.setQueueMode(mode);
+        } catch (Throwable error) {
+            XposedBridge.log("SaltNeteaseHook: queue mode change failed");
+            XposedBridge.log(error);
+        }
+    }
+
+    @Override
+    public void close() {
+        closed = true;
+        requestGeneration++;
+        ACTIVE_ADAPTERS.remove(this);
+        mainHandler.post(recovery::close);
+    }
+
+    public static void onHostQueueChanged() {
+        postActive(adapter -> adapter.recovery.onHostQueueChanged());
+    }
+
+    public static void onHostPlaybackChanged() {
+        postActive(adapter -> adapter.recovery.onHostPlaybackChanged());
+    }
+
+    public static void onHostServiceStarted() {
+        postActive(adapter -> adapter.recovery.onHostServiceStarted());
+    }
+
+    protected final void startLegacyUri(String uri) {
+        validateUri(uri);
+        Intent intent = new Intent();
+        intent.setClassName(TARGET_PACKAGE, MUSIC_SERVICE);
+        intent.setAction("com.salt.music.play_by_uri");
+        intent.putExtra("extra_uri", uri);
+        ComponentName component = context.startService(intent);
+        if (component == null) {
+            throw new IllegalStateException("椒盐音乐播放服务未能启动");
+        }
+    }
+
+    private void control(String action) {
+        try {
+            host.startService(action);
+        } catch (Throwable error) {
+            // Controls are best-effort; a dead/restarted host must not break online browsing.
+            XposedBridge.log("SaltNeteaseHook: host control unavailable");
+        }
+    }
+
+    private void post(AdapterAction action) {
+        if (closed) {
+            return;
+        }
+        mainHandler.post(() -> {
+            if (!closed) {
+                try {
+                    action.run(this);
+                } catch (Throwable error) {
+                    XposedBridge.log("SaltNeteaseHook: host request failed safely");
+                }
+            }
+        });
+    }
+
+    private static void postActive(AdapterAction action) {
+        for (SaltPlayer1300Adapter adapter : ACTIVE_ADAPTERS) {
+            adapter.post(action);
+        }
+    }
+
+    private void pollReadiness(int generation, int attempt) {
+        if (closed || generation != requestGeneration || attempt >= 25) {
+            return;
+        }
+        mainHandler.postDelayed(() -> {
+            if (closed || generation != requestGeneration) {
+                return;
+            }
+            recovery.onHostServiceStarted();
+            pollReadiness(generation, attempt + 1);
+        }, 200L);
+    }
+
+    private static void validateUri(String uri) {
+        if (uri == null || !(uri.startsWith("https://") || uri.startsWith("file://")
+                || uri.startsWith("content://"))) {
+            throw new IllegalArgumentException("仅支持 HTTPS、本地文件或内容 Uri");
+        }
+    }
+
+    private interface AdapterAction {
+        void run(SaltPlayer1300Adapter adapter);
+    }
+
+    /** The only adapter location which invokes obfuscated controller/song/service entry points. */
+    private static final class RealHost implements HostRecoveryController.Host {
+        private final Context context;
+        private final ClassLoader classLoader;
+        private final Salt1300HostStateReader stateReader;
+        private final Object initializationLock = new Object();
+
+        private Class<?> controllerClass;
+        private Class<?> hostSongClass;
+        private Method submitMethod;
+        private Throwable contractError;
+        private String loggedContractError;
+        private String lastReadiness;
+
+        RealHost(Context context, ClassLoader classLoader) {
+            this.context = context;
+            this.classLoader = classLoader;
+            this.stateReader = new Salt1300HostStateReader(classLoader);
+        }
+
+        @Override
+        public HostCapabilities getCapabilities() {
+            if (!HostObservationRegistry.isVersionSupported()) {
+                return HostObservationRegistry.capabilities(false);
+            }
+            initializeContract();
+            return HostObservationRegistry.capabilities(contractError == null);
+        }
+
+        @Override
+        public Object getReadinessToken() throws Exception {
+            requireContract();
+            boolean serviceReady = HostObservationRegistry.isServiceReady();
+            Object initialized = XposedHelpers.callStaticMethod(
+                    controllerClass, Salt1300Contract.CONTROLLER_READY);
+            Object controller = XposedHelpers.getStaticObjectField(
+                    controllerClass, Salt1300Contract.CONTROLLER_INSTANCE);
+            Object queueFlow = XposedHelpers.getStaticObjectField(
+                    controllerClass, Salt1300Contract.QUEUE_FLOW);
+            Object queueValue = queueFlow == null ? null
+                    : XposedHelpers.callMethod(queueFlow, "getValue");
+            String readiness = "service=" + serviceReady + " initialized=" + initialized
+                    + " controller=" + (controller != null) + " queue=" + (queueValue != null);
+            if (!readiness.equals(lastReadiness)) {
+                lastReadiness = readiness;
+                XposedBridge.log("SaltNeteaseHook: readiness " + readiness);
+            }
+            if (!serviceReady || !Boolean.TRUE.equals(initialized)) {
+                return null;
+            }
+            if (controller == null || queueValue == null) {
+                return null;
+            }
+            return controller;
+        }
+
+        @Override
+        public void requestReadiness() throws Exception {
+            XposedBridge.log("SaltNeteaseHook: requesting MusicService readiness");
+            startService(null);
+        }
+
+        @Override
+        public void submit(QueueSnapshot snapshot) throws Exception {
+            requireContract();
+            Object controller = XposedHelpers.getStaticObjectField(
+                    controllerClass, Salt1300Contract.CONTROLLER_INSTANCE);
+            if (controller == null) {
+                throw new IllegalStateException("Salt controller is not ready");
+            }
+            List<Object> hostSongs = new ArrayList<>(snapshot.getEntries().size());
+            long now = System.currentTimeMillis();
+            int position = 0;
+            for (QueueEntry entry : snapshot.getEntries()) {
+                HostSongSpec spec = HostSongSpec.from(entry, position++, now);
+                Object[] arguments = spec.toConstructorArguments();
+                long started = System.nanoTime();
+                hostSongs.add(hostSongClass.getConstructor(HostSongSpec.CONSTRUCTOR_TYPES)
+                        .newInstance(arguments));
+                PlaybackDiagnostics.success(snapshot.getRequestId(), entry.getEntryId(),
+                        PlaybackDiagnostics.Stage.HOST_SONG_CREATED,
+                        (System.nanoTime() - started) / 1_000_000L,
+                        "size=" + entry.getSize() + " durationMs=" + entry.getSong().getDurationMs());
+            }
+            submitMethod.invoke(null, controller, hostSongs, snapshot.getStartIndex(),
+                    0L, 0L, 16);
+        }
+
+        @Override
+        public HostStateSnapshot readState() throws Exception {
+            requireContract();
+            return stateReader.read();
+        }
+
+        @Override
+        public void pause() throws Exception {
+            requireContract();
+            XposedHelpers.callStaticMethod(controllerClass, Salt1300Contract.PAUSE);
+        }
+
+        void setQueueMode(int mode) throws Exception {
+            requireContract();
+            Class<?> modeClass = XposedHelpers.findClass(
+                    Salt1300Contract.PLAYBACK_MODE_CLASS, classLoader);
+            String name = mode == 1 ? "REPEAT_ONE" : mode == 2 ? "RANDOM" : "CIRCLE";
+            Object value = XposedHelpers.getStaticObjectField(modeClass, name);
+            XposedHelpers.callStaticMethod(controllerClass, Salt1300Contract.CHANGE_PLAYBACK_MODE,
+                    new Class<?>[]{modeClass}, value);
+        }
+
+        @Override
+        public String getDiagnosticHint() {
+            if (!HostObservationRegistry.isVersionSupported()) {
+                return "宿主版本开关未启用";
+            }
+            initializeContract();
+            if (contractError == null) {
+                return "";
+            }
+            String message = contractError.getMessage();
+            return contractError.getClass().getSimpleName()
+                    + (message == null ? "" : ":" + message);
+        }
+
+        @Override
+        public void onHostError(String stage, Throwable error) {
+            XposedBridge.log("SaltNeteaseHook: host stage failed=" + stage);
+            XposedBridge.log(error);
+        }
+
+        @Override
+        public void onHostReceipt(local.salt.netease.playback.PlaybackReceipt receipt) {
+            XposedBridge.log("SaltNeteaseHook: receipt=" + receipt.getState()
+                    + " request=" + receipt.getRequestId()
+                    + (receipt.getReason().isEmpty() ? "" : " reason=" + receipt.getReason()));
+        }
+
+        @Override
+        public void onHostState(HostStateSnapshot state, boolean queueMatches) {
+            XposedBridge.log("SaltNeteaseHook: host queue count=" + state.normalSongIds.size()
+                    + " matches=" + queueMatches + " active=" + state.activeSongId
+                    + " published=" + state.publishedSongId
+                    + " playing=" + state.controllerPlaying
+                    + " output=" + state.outputActive);
+        }
+
+        void startService(String action) {
+            Intent intent = new Intent();
+            intent.setClassName(TARGET_PACKAGE, MUSIC_SERVICE);
+            intent.setAction(action);
+            ComponentName component = context.startService(intent);
+            if (component == null) {
+                throw new IllegalStateException("椒盐音乐播放服务未能启动");
+            }
+        }
+
+        private void requireContract() throws Exception {
+            initializeContract();
+            if (contractError != null) {
+                throw new IllegalStateException("椒盐播放控制不可用", contractError);
+            }
+        }
+
+        private void initializeContract() {
+            if (controllerClass != null) {
+                return;
+            }
+            synchronized (initializationLock) {
+                if (controllerClass != null) {
+                    return;
+                }
+                try {
+                    controllerClass = XposedHelpers.findClass(
+                            Salt1300Contract.CONTROLLER_CLASS, classLoader);
+                    hostSongClass = XposedHelpers.findClass(
+                            Salt1300Contract.HOST_SONG_CLASS, classLoader);
+                    submitMethod = controllerClass.getMethod(Salt1300Contract.SUBMIT_QUEUE,
+                            controllerClass, List.class, int.class, long.class, long.class,
+                            int.class);
+                    contractError = null;
+                } catch (Throwable error) {
+                    controllerClass = null;
+                    hostSongClass = null;
+                    submitMethod = null;
+                    contractError = error;
+                    String signature = error.getClass().getName() + ":" + error.getMessage();
+                    if (!signature.equals(loggedContractError)) {
+                        loggedContractError = signature;
+                        XposedBridge.log("SaltNeteaseHook: host contract initialization failed: "
+                                + signature);
+                        XposedBridge.log(error);
+                    }
+                }
+            }
+        }
+    }
+}

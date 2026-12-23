@@ -1,0 +1,83 @@
+package local.salt.netease.ui.data
+
+import local.salt.netease.ui.model.*
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+class FakeBridgeRepository : BridgeRepository {
+    override val account = MutableStateFlow<AccountUi?>(null)
+    override val handoff = MutableStateFlow(HandoffUiState())
+    val history = mutableListOf<String>()
+    val searchCalls = mutableListOf<String>()
+    var searchImpl: suspend (String, SearchType, Int, Int) -> SearchPage = { _, _, _, _ ->
+        SearchPage(totalCount = 0, nextOffset = -1)
+    }
+    var likeError: Throwable? = null
+    var likeImpl: suspend (SongUi, Boolean) -> Unit = { _, _ -> likeError?.let { throw it } }
+    var dailyError: Throwable? = null
+    var recommendedResult: List<PlaylistUi> = emptyList()
+    var likedSongsResult: List<SongUi> = emptyList()
+    var likedPlaylist: PlaylistUi = PlaylistUi(1, "Test", null, 1, "me", true, false)
+    var detailSongs: List<SongUi> = emptyList()
+
+    override suspend fun dailySongs(): List<SongUi> {
+        dailyError?.let { throw it }
+        return emptyList()
+    }
+    override suspend fun recommendedPlaylists() = recommendedResult
+    override suspend fun rankings() = emptyList<PlaylistUi>()
+    override suspend fun hotPlaylists() = emptyList<PlaylistUi>()
+    override suspend fun personalFm() = emptyList<SongUi>()
+    override suspend fun personalRoam(cursor: String?) = RoamResult(false)
+    override suspend fun searchSuggestions(query: String) = listOf("$query-suggest")
+    override suspend fun hotSearch() = emptyList<String>()
+    override suspend fun searchHistory() = history.toList()
+    override suspend fun addSearchHistory(query: String) {
+        history.remove(query)
+        history.add(0, query)
+    }
+    override suspend fun removeSearchHistory(query: String) { history.remove(query) }
+    override suspend fun clearSearchHistory() { history.clear() }
+    override suspend fun search(query: String, type: SearchType, offset: Int, limit: Int): SearchPage {
+        searchCalls += "$query:$offset"
+        return searchImpl(query, type, offset, limit)
+    }
+    override suspend fun artistDetail(id: Long): ArtistDetailUi = throw UnsupportedOperationException()
+    override suspend fun albumDetail(id: Long): AlbumDetailUi = throw UnsupportedOperationException()
+    override suspend fun createdPlaylists() = emptyList<PlaylistUi>()
+    override suspend fun collectedPlaylists() = emptyList<PlaylistUi>()
+    override suspend fun likedSongs() = if (account.value == null) emptyList() else likedSongsResult
+    override suspend fun recentPlays() = emptyList<SongUi>()
+    override suspend fun playlistDetail(id: Long, offset: Int, limit: Int) = PlaylistDetailUi(
+        likedPlaylist, detailSongs, detailSongs.size, likedPlaylist.trackCount, 0,
+    )
+    override suspend fun createPlaylist(name: String) = likedPlaylist
+    override suspend fun deletePlaylist(id: Long) = Unit
+    override suspend fun setPlaylistSubscribed(id: Long, subscribed: Boolean) = Unit
+    override suspend fun addSongsToPlaylist(id: Long, songs: List<SongUi>) = Unit
+    override suspend fun removeSongsFromPlaylist(id: Long, songs: List<SongUi>) = Unit
+    override suspend fun recentSelections() = emptyList<SongUi>()
+    override suspend fun loginWithCookie(raw: String): AccountUi = throw UnsupportedOperationException()
+    override suspend fun createQrChallenge() = QrLoginUiState()
+    override suspend fun pollQrChallenge(state: QrLoginUiState) = state
+    override suspend fun logout() = Unit
+    override suspend fun refreshAccount(): AccountUi? = account.value
+    override suspend fun setLiked(song: SongUi, liked: Boolean) {
+        likeImpl(song, liked)
+    }
+    override suspend fun lyricPreview(song: SongUi) = LyricPreviewUi()
+    override suspend fun setQuality(level: String) = Unit
+    override fun setPlaybackReporting(enabled: Boolean) = Unit
+    override fun playbackReportingEnabled() = false
+    override fun hostDiagnostics() = HostDiagnostics()
+    override fun uiSettings() = UiSettings()
+    override fun writeUiSettings(settings: UiSettings) = Unit
+    override suspend fun clearCache() = 0L
+    override suspend fun cacheUsage() = 0L
+    override suspend fun playQueue(songs: List<SongUi>, startIndex: Int) = Unit
+    override fun openSaltPlayer() = Unit
+    override fun togglePlayback() = Unit
+    override fun nextPlayback() = Unit
+    override fun previousPlayback() = Unit
+    override fun pausePlayback() = Unit
+}

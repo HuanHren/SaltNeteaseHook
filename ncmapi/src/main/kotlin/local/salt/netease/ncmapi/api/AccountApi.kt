@@ -1,0 +1,129 @@
+package local.salt.netease.ncmapi.api
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flow
+import kotlinx.coroutines.withTimeout
+import local.salt.netease.ncmapi.error.NcmException
+import local.salt.netease.ncmapi.internal.obj
+import local.salt.netease.ncmapi.internal.profileFrom
+import local.salt.netease.ncmapi.internal.string
+import local.salt.netease.ncmapi.model.QrChallenge
+import local.salt.netease.ncmapi.model.QrLoginEvent
+import local.salt.netease.ncmapi.model.QrPoll
+import local.salt.netease.ncmapi.model.QrStatus
+import local.salt.netease.ncmapi.model.UserProfile
+import local.salt.netease.ncmapi.session.AccountSession
+import local.salt.netease.ncmapi.transport.NcmRequest
+import local.salt.netease.ncmapi.transport.NcmTransport
+import local.salt.netease.ncmapi.transport.ResponseCookieMode
+import local.salt.netease.ncmapi.transport.SessionMode
+import java.net.URLEncoder
+
+public class AccountApi internal constructor(
+    private val transport: NcmTransport,
+    private val sessions: AccountSession,
+) {
+    public suspend fun createQrChallenge(): QrChallenge {
+        val response = transport.request(
+            NcmRequest(
+                path = "/weapi/login/qrcode/unikey",
+                data = mapOf("type" to "1"),
+                sessionMode = SessionMode.NONE,
+                cookieMode = ResponseCookieMode.DISCARD,
+            ),
+        )
+        val key = response.body.string("unikey")
+            ?: throw NcmException(NcmException.Kind.DECODE, "The QR response omitted unikey")
+        val encodedKey = URLEncoder.encode(key, Charsets.UTF_8.name())
+        return QrChallenge(key, "https://music.163.com/login?codekey=$encodedKey")
+    }
+
+    public suspend fun pollQr(challenge: QrChallenge): QrPoll {
+        val response = transport.request(
+            NcmRequest(
+                path = "/weapi/login/qrcode/client/login",
+                data = mapOf("key" to challenge.key, "type" to "1"),
+                sessionMode = SessionMode.NONE,
+                acceptedCodes = setOf(800, 801, 802, 803),
+                cookieMode = ResponseCookieMode.DISCARD,
+            ),
+        )
+        val status = when (response.code) {
+            800 -> QrStatus.EXPIRED
+            801 -> QrStatus.WAITING
+            802 -> QrStatus.SCANNED
+            803 -> QrStatus.CONFIRMED
+            else -> throw NcmException(NcmException.Kind.DECODE, "Unknown QR status")
+        }
+        if (status == QrStatus.CONFIRMED) {
+            sessions.replaceSetCookies(response.setCookies, response.body.string("cookie"))
+        }
+        return QrPoll(status, response.body.string("message"))
+    }
+
+    /** Starts collection on demand; closing the collector cancels polling and HTTP calls. */
+    public fun qrLogin(
+        pollIntervalMillis: Long = 2_000,
+        timeoutMillis: Long = 180_000,
+    ): Flow<QrLoginEvent> = flow {
+        require(pollIntervalMillis > 0 && timeoutMillis > 0)
+        val challenge = createQrChallenge()
+        emit(QrLoginEvent.Created(challenge))
+        withTimeout(timeoutMillis) {
+            while (true) {
+                val poll = pollQr(challenge)
+                emit(QrLoginEvent.Progress(poll))
+                when (poll.status) {
+                    QrStatus.CONFIRMED -> {
+                        emit(QrLoginEvent.LoggedIn(profile()))
+                        return@withTimeout
+                    }
+                    QrStatus.EXPIRED -> throw NcmException(
+                        NcmException.Kind.BUSINESS,
+                        "The QR challenge expired",
+                        businessCode = 800,
+                    )
+                    QrStatus.WAITING, QrStatus.SCANNED -> delay(pollIntervalMillis)
+                }
+            }
+        }
+    }
+
+    /** Imports a user-supplied Cookie/MUSIC_U, then validates it with the real profile endpoint. */
+    public suspend fun loginWithCookie(rawCookie: String): UserProfile {
+        val previous = sessions.snapshot()
+        var verified = false
+        try {
+            sessions.replaceCookieHeader(rawCookie)
+            val profile = profile()
+            verified = true
+            return profile
+        } finally {
+            if (!verified) sessions.restore(previous)
+        }
+    }
+
+    public suspend fun profile(): UserProfile {
+        val token = sessions.token()
+        val response = transport.request(NcmRequest("/weapi/w/nuser/account/get"))
+        sessions.ensureCurrent(token)
+        val account = response.body.obj("account")
+        val profileJson = response.body.obj("profile")
+            ?: throw NcmException(NcmException.Kind.DECODE, "The account response omitted profile")
+        val profile = profileFrom(profileJson, account)
+        if (profile.accountId == 0L) {
+            throw NcmException(NcmException.Kind.DECODE, "The account response omitted user id")
+        }
+        sessions.bindAccount(token, profile.accountId)
+        return profile
+    }
+
+    public suspend fun logout() {
+        try {
+            transport.request(NcmRequest("/weapi/logout"))
+        } finally {
+            sessions.clearLocal()
+        }
+    }
+}

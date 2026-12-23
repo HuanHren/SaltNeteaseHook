@@ -1,0 +1,178 @@
+package local.salt.netease.ui
+
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
+import local.salt.netease.ui.data.BridgeRepository
+import local.salt.netease.ui.data.ErrorMapper
+import local.salt.netease.ui.model.MineUiState
+import local.salt.netease.ui.model.QrLoginUiState
+
+class MineViewModel(
+    private val repository: BridgeRepository,
+) : ViewModel() {
+    private val mutableState = MutableStateFlow(MineUiState())
+    val state: StateFlow<MineUiState> = mutableState.asStateFlow()
+    private var qrJob: Job? = null
+
+    init {
+        val settings = repository.uiSettings()
+        mutableState.value = mutableState.value.copy(
+            playbackReportingEnabled = repository.playbackReportingEnabled(),
+            glassEnabled = settings.glassEnabled,
+            reduceMotion = settings.reduceMotion,
+            darkTheme = settings.darkTheme,
+            quality = settings.quality,
+        )
+        refreshDiagnostics()
+        viewModelScope.launch {
+            repository.account.collect { account ->
+                mutableState.value = mutableState.value.copy(
+                    account = account,
+                    playbackReportingEnabled = repository.playbackReportingEnabled(),
+                )
+            }
+        }
+        viewModelScope.launch {
+            mutableState.value = mutableState.value.copy(
+                cacheBytes = runCatching { repository.cacheUsage() }.getOrDefault(0L),
+            )
+            val hadAccount = mutableState.value.account != null
+            val result = runCatching { repository.refreshAccount() }
+            if (hadAccount) {
+                mutableState.value = mutableState.value.copy(
+                    accountError = result.exceptionOrNull()?.let(ErrorMapper::message),
+                )
+            }
+        }
+    }
+
+    fun refreshDiagnostics() {
+        val diagnostics = repository.hostDiagnostics()
+        mutableState.value = mutableState.value.copy(
+            hostInstalled = diagnostics.installed,
+            hostVersion = diagnostics.version,
+            hostCompatible = diagnostics.compatible,
+            queueCapability = diagnostics.queue,
+            playbackCapability = diagnostics.playback,
+        )
+    }
+
+    fun loginCookie(raw: String) {
+        if (mutableState.value.accountLoading) return
+        mutableState.value = mutableState.value.copy(accountLoading = true, accountError = null)
+        viewModelScope.launch {
+            val result = runCatching { repository.loginWithCookie(raw) }
+            mutableState.value = mutableState.value.copy(
+                account = result.getOrNull() ?: mutableState.value.account,
+                accountLoading = false,
+                accountError = result.exceptionOrNull()?.let(ErrorMapper::message),
+            )
+        }
+    }
+
+    fun startQrLogin() {
+        qrJob?.cancel()
+        mutableState.value = mutableState.value.copy(
+            qrLogin = QrLoginUiState(status = "正在生成二维码…", waiting = true)
+        )
+        qrJob = viewModelScope.launch {
+            var state = runCatching { repository.createQrChallenge() }.getOrElse {
+                mutableState.value = mutableState.value.copy(
+                    qrLogin = QrLoginUiState(status = "生成失败", error = ErrorMapper.message(it))
+                )
+                return@launch
+            }
+            mutableState.value = mutableState.value.copy(qrLogin = state)
+            while (state.waiting) {
+                state = runCatching { repository.pollQrChallenge(state) }.getOrElse {
+                    mutableState.value = mutableState.value.copy(
+                        qrLogin = state.copy(waiting = false, error = ErrorMapper.message(it))
+                    )
+                    return@launch
+                }
+                mutableState.value = mutableState.value.copy(qrLogin = state)
+                if (state.waiting) delay(2_000)
+            }
+        }
+    }
+
+    fun stopQrLogin() {
+        qrJob?.cancel()
+        mutableState.value = mutableState.value.copy(qrLogin = QrLoginUiState())
+    }
+
+    fun logout() {
+        qrJob?.cancel()
+        viewModelScope.launch {
+            val result = runCatching { repository.logout() }
+            mutableState.value = mutableState.value.copy(
+                qrLogin = QrLoginUiState(),
+                playbackReportingEnabled = false,
+                accountError = result.exceptionOrNull()?.let(ErrorMapper::message)
+            )
+        }
+    }
+
+    fun setQuality(level: String) {
+        val previous = mutableState.value.quality
+        mutableState.value = mutableState.value.copy(quality = level)
+        viewModelScope.launch {
+            val result = runCatching {
+                repository.setQuality(level)
+                repository.writeUiSettings(repository.uiSettings().copy(quality = level))
+            }
+            if (result.isFailure) {
+                mutableState.value = mutableState.value.copy(
+                    quality = previous,
+                    diagnostics = listOf("音质设置失败：${ErrorMapper.message(result.exceptionOrNull()!!)}"),
+                )
+            }
+        }
+    }
+
+    fun clearCache() {
+        viewModelScope.launch {
+            val result = runCatching { repository.clearCache() }
+            val usage = runCatching { repository.cacheUsage() }.getOrDefault(0L)
+            mutableState.value = mutableState.value.copy(
+                cacheBytes = usage,
+                diagnostics = listOf(
+                    result.exceptionOrNull()?.let { "缓存清理失败：${ErrorMapper.message(it)}" }
+                        ?: "已清理 ${formatBytes(result.getOrDefault(0L))} 缓存",
+                ),
+            )
+        }
+    }
+
+    fun setGlassEnabled(enabled: Boolean) {
+        mutableState.value = mutableState.value.copy(glassEnabled = enabled)
+        repository.writeUiSettings(repository.uiSettings().copy(glassEnabled = enabled))
+    }
+
+    fun setReduceMotion(enabled: Boolean) {
+        mutableState.value = mutableState.value.copy(reduceMotion = enabled)
+        repository.writeUiSettings(repository.uiSettings().copy(reduceMotion = enabled))
+    }
+
+    fun setPlaybackReporting(enabled: Boolean) {
+        mutableState.value = mutableState.value.copy(playbackReportingEnabled = enabled)
+        repository.setPlaybackReporting(enabled)
+    }
+
+    fun setDarkTheme(value: Boolean?) {
+        mutableState.value = mutableState.value.copy(darkTheme = value)
+        repository.writeUiSettings(repository.uiSettings().copy(darkTheme = value))
+    }
+
+    private fun formatBytes(bytes: Long): String = when {
+        bytes >= 1024 * 1024 -> "%.1f MiB".format(bytes / 1024.0 / 1024.0)
+        bytes >= 1024 -> "%.1f KiB".format(bytes / 1024.0)
+        else -> "$bytes B"
+    }
+}

@@ -1,0 +1,136 @@
+package local.salt.netease.ncmapi
+
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import local.salt.netease.ncmapi.error.NcmException
+import local.salt.netease.ncmapi.transport.NcmLogger
+import local.salt.netease.ncmapi.transport.NcmRequest
+import local.salt.netease.ncmapi.transport.TransportConfig
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Test
+import java.io.IOException
+import java.net.SocketTimeoutException
+import kotlin.test.assertFailsWith
+
+class TransportTest {
+    @Test
+    fun businessCodesAreClassifiedWithoutRetry() = runTest {
+        var calls = 0
+        val transport = mockTransport(MockEngine {
+            calls++
+            respond("""{"code":301,"message":"token-A must not leak"}""")
+        })
+        val error = assertFailsWith<NcmException> { transport.request(NcmRequest("/weapi/private")) }
+        assertEquals(NcmException.Kind.AUTHENTICATION, error.kind)
+        assertEquals(301, error.businessCode)
+        assertEquals(1, calls)
+        transport.close()
+    }
+
+    @Test
+    fun networkFailureRetriesThenSucceeds() = runTest {
+        var calls = 0
+        val transport = mockTransport(
+            MockEngine {
+                calls++
+                if (calls == 1) throw IOException("offline")
+                else respond("""{"code":200,"value":7}""")
+            },
+            config = TransportConfig(
+                baseUrl = "http://localhost", maxRetries = 2,
+                retryBaseDelayMillis = 0, maxRetryDelayMillis = 0,
+            ),
+        )
+        val response = transport.request(NcmRequest("/weapi/test"))
+        assertEquals(200, response.code)
+        assertEquals(2, calls)
+        transport.close()
+    }
+
+    @Test
+    fun rateLimitHonorsRetryCap() = runTest {
+        var calls = 0
+        val transport = mockTransport(
+            MockEngine {
+                calls++
+                respond("", status = HttpStatusCode.TooManyRequests)
+            },
+            config = TransportConfig(
+                baseUrl = "http://localhost", maxRetries = 2,
+                retryBaseDelayMillis = 0, maxRetryDelayMillis = 0,
+            ),
+        )
+        val error = assertFailsWith<NcmException> { transport.request(NcmRequest("/weapi/test")) }
+        assertEquals(NcmException.Kind.RATE_LIMITED, error.kind)
+        assertEquals(3, calls)
+        transport.close()
+    }
+
+    @Test
+    fun timeoutIsClassified() = runTest {
+        val transport = mockTransport(MockEngine { throw SocketTimeoutException("slow") })
+        val error = assertFailsWith<NcmException> { transport.request(NcmRequest("/weapi/test")) }
+        assertEquals(NcmException.Kind.TIMEOUT, error.kind)
+        transport.close()
+    }
+
+    @Test
+    fun malformedSuccessBodyIsDecodeError() = runTest {
+        val transport = mockTransport(MockEngine { respond("not-json") })
+        val error = assertFailsWith<NcmException> { transport.request(NcmRequest("/weapi/test")) }
+        assertEquals(NcmException.Kind.DECODE, error.kind)
+        transport.close()
+    }
+
+    @Test
+    @OptIn(kotlinx.coroutines.ExperimentalCoroutinesApi::class)
+    fun cancellationIsPropagatedAndNotRetried() = runTest {
+        var calls = 0
+        val transport = mockTransport(MockEngine {
+            calls++
+            delay(60_000)
+            respond("""{"code":200}""")
+        })
+        val pending = async { transport.request(NcmRequest("/weapi/test")) }
+        runCurrent()
+        pending.cancel()
+        assertFailsWith<CancellationException> { pending.await() }
+        assertEquals(1, calls)
+        transport.close()
+    }
+
+    @Test
+    fun cookiesAreAbsorbedAndLogsContainNoCredentials() = runTest {
+        val messages = mutableListOf<String>()
+        val logger = object : NcmLogger {
+            override fun debug(message: String) { messages += message }
+            override fun warn(message: String) { messages += message }
+        }
+        val session = testSession()
+        val transport = mockTransport(
+            MockEngine {
+                respond(
+                    """{"code":200,"message":"MUSIC_U=server-secret"}""",
+                    headers = headersOf(HttpHeaders.SetCookie, "NMTID=cookie-id; Path=/; HttpOnly"),
+                )
+            },
+            sessions = session,
+            logger = logger,
+        )
+        transport.request(NcmRequest("/weapi/test", mapOf("s" to "private-keyword")))
+        assertEquals("cookie-id", session.store.load()?.cookies?.get("NMTID"))
+        assertFalse(messages.joinToString().contains("token-A"))
+        assertFalse(messages.joinToString().contains("private-keyword"))
+        assertFalse(messages.joinToString().contains("server-secret"))
+        transport.close()
+    }
+}

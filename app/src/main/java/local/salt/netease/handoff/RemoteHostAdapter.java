@@ -1,0 +1,308 @@
+package local.salt.netease.handoff;
+
+import android.content.ComponentName;
+import android.content.Context;
+import android.content.Intent;
+import android.content.ServiceConnection;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.os.RemoteException;
+import android.util.Log;
+
+import local.salt.netease.playback.HostAdapter;
+import local.salt.netease.playback.HostCapabilities;
+import local.salt.netease.playback.PlaybackReceipt;
+import local.salt.netease.playback.PlaybackState;
+import local.salt.netease.playback.QueueSnapshot;
+
+/** UI-process HostAdapter proxy. Disconnection never fabricates a queue or playback receipt. */
+public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
+    private static final String TAG = "SaltNeteaseHandoff";
+
+    private final Context context;
+    private final IBinder.DeathRecipient deathRecipient = this::onBinderDied;
+    private final Handler mainHandler = new Handler(Looper.getMainLooper());
+    private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
+    private final Runnable retryBind = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (RemoteHostAdapter.this) {
+                retryScheduled = false;
+                bind();
+            }
+        }
+    };
+
+    private IHandoffService service;
+    private QueueSnapshot pendingSnapshot;
+    private Callback pendingCallback;
+    /** True from a successful bindService until disconnect/unbind, including while connected. */
+    private boolean binding;
+    private boolean retryScheduled;
+    private boolean closed;
+
+    public RemoteHostAdapter(Context context) {
+        this.context = context.getApplicationContext();
+        bind();
+    }
+
+    private synchronized void bind() {
+        if (closed || service != null || binding) {
+            return;
+        }
+        try {
+            binding = context.bindService(new Intent(context, HandoffService.class), this,
+                    Context.BIND_AUTO_CREATE);
+            if (!binding) {
+                scheduleRebind();
+            }
+        } catch (Exception error) {
+            binding = false;
+            scheduleRebind();
+        }
+    }
+
+    private void scheduleRebind() {
+        if (closed || retryScheduled || service != null) {
+            return;
+        }
+        long delay = reconnectBackoff.nextDelay();
+        if (delay < 0L) {
+            Log.w(TAG, "Module service reconnect paused; waiting for a new request");
+            return;
+        }
+        retryScheduled = true;
+        Log.w(TAG, "Module service bind failed; retrying in " + delay + " ms");
+        mainHandler.postDelayed(retryBind, delay);
+    }
+
+    private void cancelRebind() {
+        retryScheduled = false;
+        mainHandler.removeCallbacks(retryBind);
+    }
+
+    @Override
+    public HostCapabilities getCapabilities() {
+        try {
+            if (service == null) {
+                return new HostCapabilities(false, false, false, false);
+            }
+            int value = service.capabilities();
+            return new HostCapabilities((value & HandoffContract.CAP_QUEUE) != 0,
+                    (value & HandoffContract.CAP_START_INDEX) != 0,
+                    (value & HandoffContract.CAP_QUEUE_OBSERVER) != 0,
+                    (value & HandoffContract.CAP_PLAYBACK_OBSERVER) != 0);
+        } catch (Exception error) {
+            return new HostCapabilities(false, false, false, false);
+        }
+    }
+
+    @Override
+    public synchronized void submit(QueueSnapshot snapshot, Callback callback) {
+        reconnectBackoff.reset();
+        if (pendingSnapshot != null && pendingCallback != null) {
+            pendingCallback.onReceipt(PlaybackReceipt.forSnapshot(pendingSnapshot, null, 1L,
+                    PlaybackState.CANCELLED, 0L, "已被新的队列请求取代"));
+        }
+        pendingSnapshot = snapshot;
+        pendingCallback = callback;
+        forward();
+    }
+
+    private synchronized void forward() {
+        if (closed) {
+            return;
+        }
+        if (service == null) {
+            bind();
+            return;
+        }
+        if (pendingSnapshot == null || pendingCallback == null) {
+            return;
+        }
+        QueueSnapshot snapshot = pendingSnapshot;
+        Callback callback = pendingCallback;
+        pendingSnapshot = null;
+        pendingCallback = null;
+        try {
+            service.submit(QueueManifestProvider.put(snapshot).toString(),
+                    new CallbackBridge(callback));
+        } catch (Exception error) {
+            Log.w(TAG, "Queue submission failed: " + error.getClass().getSimpleName());
+            callback.onReceipt(PlaybackReceipt.forSnapshot(snapshot, null, 1L, PlaybackState.FAILED,
+                    0L, "宿主服务暂不可用"));
+            if (error instanceof RemoteException) {
+                clearServiceAndRebind();
+            }
+        }
+    }
+
+    @Override
+    public synchronized void cancel(String requestId) {
+        pendingSnapshot = null;
+        pendingCallback = null;
+        try {
+            if (service != null) {
+                service.cancel(requestId);
+            }
+        } catch (Exception ignored) {
+            // Cancellation is idempotent and must not block a newer request.
+        }
+    }
+
+    @Override
+    public void toggle() {
+        try {
+            if (service != null) service.toggle();
+            else bind();
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void next() {
+        try {
+            if (service != null) service.next();
+            else bind();
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void previous() {
+        try {
+            if (service != null) service.previous();
+            else bind();
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public void pause() {
+        try {
+            if (service != null) service.pause();
+            else bind();
+        } catch (Exception ignored) {
+        }
+    }
+
+    public void setQueueMode(int mode) {
+        try {
+            if (service != null) service.setQueueMode(mode);
+            else bind();
+        } catch (Exception ignored) {
+        }
+    }
+
+    @Override
+    public synchronized void close() {
+        if (closed) {
+            return;
+        }
+        closed = true;
+        cancelRebind();
+        pendingSnapshot = null;
+        pendingCallback = null;
+        try {
+            if (service != null) {
+                service.asBinder().unlinkToDeath(deathRecipient, 0);
+                service.close();
+            }
+        } catch (Exception ignored) {
+        }
+        service = null;
+        unbindQuietly();
+    }
+
+    @Override
+    public synchronized void onServiceConnected(ComponentName name, IBinder binder) {
+        if (closed) {
+            return;
+        }
+        service = IHandoffService.Stub.asInterface(binder);
+        try {
+            binder.linkToDeath(deathRecipient, 0);
+        } catch (Exception error) {
+            service = null;
+            unbindQuietly();
+            scheduleRebind();
+            return;
+        }
+        cancelRebind();
+        reconnectBackoff.reset();
+        forward();
+    }
+
+    @Override
+    public synchronized void onServiceDisconnected(ComponentName name) {
+        unlinkServiceDeath();
+        service = null;
+        // Android has already torn down this connection; do not unbind it a second time.
+        binding = false;
+        bind();
+    }
+
+    @Override
+    public synchronized void onBindingDied(ComponentName name) {
+        clearServiceAndRebind();
+    }
+
+    @Override
+    public synchronized void onNullBinding(ComponentName name) {
+        clearServiceAndRebind();
+    }
+
+    private void onBinderDied() {
+        synchronized (this) {
+            clearServiceAndRebind();
+        }
+    }
+
+    private void clearServiceAndRebind() {
+        unlinkServiceDeath();
+        service = null;
+        unbindQuietly();
+        bind();
+    }
+
+    private void unlinkServiceDeath() {
+        if (service == null) {
+            return;
+        }
+        try {
+            service.asBinder().unlinkToDeath(deathRecipient, 0);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private void unbindQuietly() {
+        if (!binding) {
+            return;
+        }
+        binding = false;
+        try {
+            context.unbindService(this);
+        } catch (Exception ignored) {
+        }
+    }
+
+    private static final class CallbackBridge extends IHostCallback.Stub {
+        private final Callback callback;
+
+        CallbackBridge(Callback callback) {
+            this.callback = callback;
+        }
+
+        @Override
+        public void onReceipt(String requestId, String queueId, long revision, String entryId,
+                              long sequence, int state, long positionMs, String reason) {
+            PlaybackState[] values = PlaybackState.values();
+            if (state < 0 || state >= values.length) {
+                return;
+            }
+            callback.onReceipt(new PlaybackReceipt(requestId, queueId, revision, entryId, sequence,
+                    values[state], positionMs, reason));
+        }
+    }
+}

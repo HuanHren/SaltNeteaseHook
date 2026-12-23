@@ -1,0 +1,313 @@
+package local.salt.netease.host;
+
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertTrue;
+
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
+
+import local.salt.netease.playback.HostCapabilities;
+import local.salt.netease.playback.PlaybackReceipt;
+import local.salt.netease.playback.PlaybackRequest;
+import local.salt.netease.playback.PlaybackState;
+import local.salt.netease.playback.QueueEntry;
+import local.salt.netease.playback.QueueSnapshot;
+import local.salt.netease.playback.QueueSnapshotTest;
+
+import org.junit.Before;
+import org.junit.Test;
+
+public class HostRecoveryControllerTest {
+    private FakeHost host;
+    private HostRecoveryController controller;
+    private List<PlaybackReceipt> receipts;
+    private QueueSnapshot snapshot;
+
+    @Before
+    public void setUp() throws Exception {
+        host = new FakeHost();
+        controller = new HostRecoveryController(host);
+        receipts = new ArrayList<>();
+        snapshot = snapshot("request-a");
+    }
+
+    @Test
+    public void notReadyWaitsForReconnectAndDuplicateCallbacksAreIdempotent() {
+        host.ready = false;
+        submit(snapshot);
+
+        assertEquals(1, host.readinessRequests);
+        assertTrue(host.submissions.isEmpty());
+        assertTrue(receipts.isEmpty());
+        controller.onHostQueueChanged();
+        controller.onHostServiceStarted();
+        assertEquals(1, host.readinessRequests);
+
+        host.ready = true;
+        controller.onHostServiceStarted();
+        controller.onHostServiceStarted();
+        controller.onHostQueueChanged();
+        assertEquals(1, host.submissions.size());
+        assertEquals(1, count(PlaybackState.DISPATCHED));
+        assertEquals(1, count(PlaybackState.HOST_ACCEPTED));
+
+        host.publishQueue(snapshot);
+        controller.onHostQueueChanged();
+        controller.onHostQueueChanged();
+        assertEquals(1, count(PlaybackState.QUEUE_CONFIRMED));
+
+        host.publishPlaying(snapshot);
+        controller.onHostPlaybackChanged();
+        controller.onHostPlaybackChanged();
+        assertEquals(1, count(PlaybackState.PLAYING));
+        assertEquals(0, count(PlaybackState.FAILED));
+    }
+
+    @Test
+    public void hostStateLossAndControllerRestartRequireFreshConfirmation() {
+        submitAndPublishPlaying(snapshot);
+        Object oldController = host.controller;
+        int oldPlayingCount = count(PlaybackState.PLAYING);
+
+        host.loseState();
+        controller.onHostQueueChanged();
+        assertEquals(oldPlayingCount, count(PlaybackState.PLAYING));
+        assertEquals(0, count(PlaybackState.FAILED));
+
+        host.restart(true);
+        assertNotSame(oldController, host.controller);
+        controller.onHostServiceStarted();
+        assertEquals(2, host.submissions.size());
+        assertEquals(2, count(PlaybackState.DISPATCHED));
+        assertEquals(2, count(PlaybackState.HOST_ACCEPTED));
+        assertEquals(1, count(PlaybackState.QUEUE_CONFIRMED));
+        assertEquals(oldPlayingCount, count(PlaybackState.PLAYING));
+
+        host.publishQueue(snapshot);
+        controller.onHostQueueChanged();
+        assertEquals(2, count(PlaybackState.QUEUE_CONFIRMED));
+        host.publishPlaying(snapshot);
+        controller.onHostPlaybackChanged();
+        assertEquals(oldPlayingCount + 1, count(PlaybackState.PLAYING));
+        assertMonotonicSequences(receipts);
+    }
+
+    @Test
+    public void newProcessControllerDoesNotReuseOldReceiptState() {
+        submitAndPublishPlaying(snapshot);
+        controller.close();
+        int oldReceiptCount = receipts.size();
+
+        host.restart(true);
+        List<PlaybackReceipt> newProcessReceipts = new ArrayList<>();
+        HostRecoveryController newProcess = new HostRecoveryController(host);
+        newProcess.submit(snapshot, newProcessReceipts::add);
+        controller.onHostQueueChanged();
+
+        assertEquals(oldReceiptCount, receipts.size());
+        assertEquals(2, newProcessReceipts.size());
+        assertEquals(PlaybackState.DISPATCHED, newProcessReceipts.get(0).getState());
+        assertEquals(PlaybackState.HOST_ACCEPTED, newProcessReceipts.get(1).getState());
+        assertEquals(0, count(newProcessReceipts, PlaybackState.PLAYING));
+    }
+
+    @Test
+    public void externallyReplacedQueueFailsOnceAndLateCallbacksAreIgnored() {
+        submitAndPublishPlaying(snapshot);
+        int beforeFailure = receipts.size();
+
+        host.publishExternalQueue();
+        controller.onHostQueueChanged();
+        controller.onHostPlaybackChanged();
+        host.publishPlaying(snapshot);
+        controller.onHostPlaybackChanged();
+
+        assertEquals(beforeFailure + 1, receipts.size());
+        assertEquals(1, count(PlaybackState.FAILED));
+        assertEquals("宿主队列已被其他操作替换", last().getReason());
+        assertEquals(1, host.submissions.size());
+    }
+
+    @Test
+    public void versionMismatchDisablesCapabilitiesWithoutPrivateInvocation() {
+        host.versionSupported = false;
+        HostCapabilities capabilities = controller.getCapabilities();
+        assertFalse(capabilities.hasQueueSubmission());
+        assertFalse(capabilities.hasExplicitStartIndex());
+        assertFalse(capabilities.hasQueueObservation());
+        assertFalse(capabilities.hasPlaybackObservation());
+
+        submit(snapshot);
+        assertEquals(1, count(PlaybackState.FAILED));
+        assertTrue(host.submissions.isEmpty());
+        assertEquals(0, host.readinessRequests);
+        assertEquals(0, host.reads);
+    }
+
+    @Test
+    public void playbackObservationSwitchPreservesQueueButDisablesPlaybackReceipts() {
+        host.playbackObservation = false;
+        HostCapabilities capabilities = controller.getCapabilities();
+        assertTrue(capabilities.hasQueueSubmission());
+        assertTrue(capabilities.hasQueueObservation());
+        assertFalse(capabilities.hasPlaybackObservation());
+
+        submit(snapshot);
+        host.publishPlaying(snapshot);
+        controller.onHostQueueChanged();
+        assertEquals(1, count(PlaybackState.QUEUE_CONFIRMED));
+        assertEquals(0, count(PlaybackState.PLAYING));
+        assertEquals(0, count(PlaybackState.FAILED));
+    }
+
+    @Test
+    public void queueOnlySnapshotConfirmsWithoutInferringPlayback() {
+        submit(snapshot);
+        host.publishQueue(snapshot);
+        controller.onHostQueueChanged();
+
+        assertEquals(1, count(PlaybackState.QUEUE_CONFIRMED));
+        assertEquals(0, count(PlaybackState.PLAYING));
+        assertEquals(0, count(PlaybackState.PAUSED));
+        assertEquals(0, count(PlaybackState.FAILED));
+    }
+
+    @Test
+    public void queueObservationSwitchRejectsUnverifiableSubmission() {
+        host.queueObservation = false;
+        assertTrue(controller.getCapabilities().hasQueueSubmission());
+        assertFalse(controller.getCapabilities().hasQueueObservation());
+
+        submit(snapshot);
+        assertTrue(host.submissions.isEmpty());
+        assertEquals(1, count(PlaybackState.FAILED));
+        assertEquals("宿主队列观察不可用", last().getReason());
+    }
+
+    @Test
+    public void stateReadFailurePublishesNothingAndLaterObservationRecovers() {
+        submit(snapshot);
+        int acceptedReceipts = receipts.size();
+        host.failRead = true;
+        host.publishPlaying(snapshot);
+        controller.onHostQueueChanged();
+        assertEquals(acceptedReceipts, receipts.size());
+
+        host.failRead = false;
+        controller.onHostQueueChanged();
+        assertEquals(1, count(PlaybackState.QUEUE_CONFIRMED));
+        assertEquals(1, count(PlaybackState.PLAYING));
+
+        int confirmedReceipts = receipts.size();
+        host.loseState();
+        controller.onHostPlaybackChanged();
+        assertEquals(confirmedReceipts, receipts.size());
+        assertEquals(0, count(PlaybackState.PAUSED));
+        assertEquals(0, count(PlaybackState.FAILED));
+    }
+
+    @Test
+    public void failedInvocationHasNoAcceptedReceiptAndCanBeRetriedExplicitly() {
+        host.failSubmit = true;
+        submit(snapshot);
+        assertEquals(1, receipts.size());
+        assertEquals(PlaybackState.FAILED, last().getState());
+        assertEquals(0, count(PlaybackState.DISPATCHED));
+        assertEquals(0, count(PlaybackState.HOST_ACCEPTED));
+
+        controller.onHostQueueChanged();
+        controller.onHostServiceStarted();
+        assertEquals(1, receipts.size());
+        host.failSubmit = false;
+        submit(snapshot);
+        assertEquals(1, host.submissions.size());
+        assertEquals(1, count(PlaybackState.DISPATCHED));
+        assertEquals(1, count(PlaybackState.HOST_ACCEPTED));
+        assertEquals(1, count(PlaybackState.FAILED));
+    }
+
+    @Test
+    public void readinessInvocationFailureIsExplicitAndContained() {
+        host.ready = false;
+        host.failReadinessRequest = true;
+        submit(snapshot);
+
+        assertEquals(1, host.readinessRequests);
+        assertTrue(host.submissions.isEmpty());
+        assertEquals(1, receipts.size());
+        assertEquals(PlaybackState.FAILED, last().getState());
+        assertEquals("椒盐播放服务未就绪", last().getReason());
+        controller.onHostQueueChanged();
+        assertEquals(1, receipts.size());
+    }
+
+    @Test
+    public void cancelInvalidatesCallbacksEvenWhenPauseFails() {
+        submitAndPublishPlaying(snapshot);
+        host.failPause = true;
+        int beforeCancel = receipts.size();
+
+        controller.cancel(snapshot.getRequestId());
+        host.publishPaused(snapshot);
+        controller.onHostPlaybackChanged();
+
+        assertEquals(1, host.pauses);
+        assertEquals(beforeCancel, receipts.size());
+        assertEquals(0, count(PlaybackState.PAUSED));
+    }
+
+    private void submitAndPublishPlaying(QueueSnapshot value) {
+        submit(value);
+        host.publishQueue(value);
+        controller.onHostQueueChanged();
+        host.publishPlaying(value);
+        controller.onHostPlaybackChanged();
+        assertEquals(1, count(PlaybackState.QUEUE_CONFIRMED));
+        assertEquals(1, count(PlaybackState.PLAYING));
+    }
+
+    private void submit(QueueSnapshot value) {
+        controller.submit(value, receipts::add);
+    }
+
+    private PlaybackReceipt last() {
+        return receipts.get(receipts.size() - 1);
+    }
+
+    private int count(PlaybackState state) {
+        return count(receipts, state);
+    }
+
+    private static int count(List<PlaybackReceipt> values, PlaybackState state) {
+        int result = 0;
+        for (PlaybackReceipt receipt : values) {
+            if (receipt.getState() == state) {
+                result++;
+            }
+        }
+        return result;
+    }
+
+    private static void assertMonotonicSequences(List<PlaybackReceipt> values) {
+        long previous = 0L;
+        for (PlaybackReceipt receipt : values) {
+            assertTrue(receipt.getSequence() > previous);
+            previous = receipt.getSequence();
+        }
+    }
+
+    private static QueueSnapshot snapshot(String requestId) throws Exception {
+        PlaybackRequest request = PlaybackRequest.create(Arrays.asList(
+                QueueSnapshotTest.song(1L, true), QueueSnapshotTest.song(2L, true)),
+                1, 1L, requestId);
+        List<QueueEntry> resolved = new ArrayList<>();
+        for (QueueEntry entry : request.getEntries()) {
+            resolved.add(entry.withAudio("file:///audio/" + entry.getSong().getId() + ".mp3",
+                    100L, null));
+        }
+        return QueueSnapshot.prepare(request, resolved);
+    }
+}

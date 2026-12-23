@@ -1,0 +1,201 @@
+package local.salt.netease.ui.data
+
+import android.content.Context
+import android.content.SharedPreferences
+import androidx.core.content.edit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.runBlocking
+import local.salt.netease.handoff.RemoteHostAdapter
+import local.salt.netease.audio.AudioProviderRuntime
+import local.salt.netease.audio.AudioRequest
+import local.salt.netease.model.Song
+import local.salt.netease.ncmapi.NeteaseClient
+import local.salt.netease.ncmapi.model.AudioLevel
+import local.salt.netease.playback.PlaybackReceipt
+import local.salt.netease.playback.PlaybackRequest
+import local.salt.netease.playback.QueueAudioResolver
+import local.salt.netease.playback.QueueCoordinator
+import local.salt.netease.playback.QueueSnapshot
+import local.salt.netease.ui.model.HandoffUiState
+import local.salt.netease.ui.model.SongUi
+import java.util.concurrent.Executors
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.collect
+import kotlinx.coroutines.withContext
+
+/** Owns queue preparation in the module process; the host only receives a manifest. */
+class HandoffController private constructor(context: Context) {
+    private val appContext = context.applicationContext
+    private val client = NeteaseClient.create(appContext)
+    private val audioRuntime = AudioProviderRuntime.get(appContext)
+    private val adapter = RemoteHostAdapter(appContext)
+    private val preferences: SharedPreferences = appContext.getSharedPreferences(
+        "handoff_preferences", Context.MODE_PRIVATE,
+    )
+    private var quality = AudioLevel.valueOf(
+        preferences.getString("quality", AudioLevel.EXHIGH.name) ?: AudioLevel.EXHIGH.name,
+    )
+    private val mutableState = MutableStateFlow(HandoffUiState())
+    val state: StateFlow<HandoffUiState> = mutableState.asStateFlow()
+    private val recordTracker = PlaybackRecordTracker()
+    @Volatile private var observedGeneration: Long? = null
+    @Volatile private var observedAccount: Long? = null
+    @Volatile private var playbackReporting = preferences.getBoolean("record_playback", false)
+    private val reportingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val coordinator = QueueCoordinator(
+        adapter,
+        Executors.newSingleThreadExecutor(),
+        { command -> command.run() },
+        Executors.newSingleThreadScheduledExecutor(),
+        { client.session.state.value.generation },
+        { receipt, snapshot -> publish(receipt, snapshot) },
+    )
+
+    @Volatile private var currentCallback: ((PlaybackReceipt, QueueSnapshot?) -> Unit)? = null
+
+    init {
+        reportingScope.launch {
+            client.session.state.collect { info ->
+                val previousGeneration = observedGeneration
+                if (previousGeneration != null && previousGeneration != info.generation) {
+                    onAccountChanged(observedAccount)
+                }
+                observedGeneration = info.generation
+                observedAccount = info.accountId
+            }
+        }
+        currentCallback = { receipt, snapshot ->
+            if (playbackReporting) {
+                recordTracker.onReceipt(receipt, snapshot)
+                recordTracker.drainReports().forEach { report ->
+                    reportingScope.launch {
+                        runCatching { client.userActions.reportPlayback(report) }
+                    }
+                }
+            }
+        }
+    }
+
+    fun onAccountChanged(previousAccountId: Long?) {
+        coordinator.reset()
+        adapter.pause()
+        recordTracker.onAccountChanged()
+        recordTracker.drainReports()
+        playbackReporting = false
+        preferences.edit { putBoolean("record_playback", false) }
+        previousAccountId?.let { audioRuntime.invalidateAccount(it.toString()) }
+        mutableState.value = HandoffUiState()
+    }
+
+    fun setPlaybackReporting(enabled: Boolean) {
+        playbackReporting = enabled
+        preferences.edit { putBoolean("record_playback", enabled) }
+        if (!enabled) {
+            recordTracker.onAccountChanged()
+            recordTracker.drainReports()
+        }
+    }
+
+    val playbackReportingEnabled: Boolean get() = playbackReporting
+    val qualityLevel: String get() = quality.wireValue
+
+    val capabilities get() = adapter.getCapabilities()
+
+    suspend fun playQueue(songs: List<SongUi>, startIndex: Int) {
+        require(songs.isNotEmpty() && startIndex in songs.indices)
+        withContext(Dispatchers.IO) { client.session.initialize() }
+        val request = PlaybackRequest.create(songs.map { it.toSongModel() }, startIndex,
+            client.session.state.value.generation, quality.name)
+        coordinator.submit(request, ::resolveContentAudio)
+    }
+
+    fun setQuality(level: AudioLevel) {
+        quality = level
+        preferences.edit { putString("quality", level.name) }
+    }
+
+    fun toggle() = adapter.toggle()
+    fun next() = adapter.next()
+    fun previous() = adapter.previous()
+    fun pause() = adapter.pause()
+    fun setQueueMode(mode: Int) = adapter.setQueueMode(mode)
+
+    private fun resolveAudio(song: Song): QueueAudioResolver.Result {
+        val source = runBlocking { client.audio.urlWithFallback(song.id, quality) }
+        val uri = source.url ?: return QueueAudioResolver.Result.unavailable()
+        return QueueAudioResolver.Result.available(
+            uri,
+            source.sizeBytes ?: 0L,
+            local.salt.netease.model.AudioSource(
+                uri,
+                source.requestedLevel.wireValue,
+                source.level,
+                source.format,
+                source.bitrate ?: 0L,
+            ),
+        )
+    }
+
+    private fun resolveContentAudio(song: Song): QueueAudioResolver.Result {
+        val account = client.session.state.value.accountId?.toString() ?: "anonymous"
+        val level = local.salt.netease.audio.AudioSourceInfo.Level.fromApiValue(quality.wireValue)
+        val uri = audioRuntime.resolveContentUri(
+            AudioRequest(account, song.id, level, -1L),
+            local.salt.netease.audio.CancellationToken.NONE,
+        )
+        return QueueAudioResolver.Result.available(uri.toString(), 0L, null)
+    }
+
+    private fun publish(receipt: PlaybackReceipt, snapshot: QueueSnapshot?) {
+        val grant = audioRuntime.lastGrant
+        val entry = snapshot?.findEntry(receipt.entryId)
+        val song = entry?.song
+        val quality = if (grant != null && entry != null && grant.songId == entry.song.id) {
+            "${grant.sourceInfo.actualLevel}/${grant.sourceInfo.format}/${grant.sourceInfo.bitrate}"
+        } else {
+            null
+        }
+        mutableState.value = HandoffUiState(
+            stage = receipt.state,
+            requestId = receipt.requestId,
+            queueId = receipt.queueId,
+            currentEntryId = receipt.entryId,
+            acceptedCount = snapshot?.entries?.size ?: 0,
+            skippedCount = snapshot?.skippedCount ?: 0,
+            actualQuality = quality,
+            title = song?.name,
+            artists = song?.artists,
+            coverUrl = song?.picUrl?.takeIf { it.isNotBlank() },
+            durationMs = song?.durationMs ?: 0L,
+            positionMs = receipt.positionMs,
+            playing = receipt.state == local.salt.netease.playback.PlaybackState.PLAYING,
+            message = receipt.reason,
+        )
+        currentCallback?.invoke(receipt, snapshot)
+    }
+
+    companion object {
+        @Volatile private var instance: HandoffController? = null
+
+        fun get(context: Context): HandoffController = instance ?: synchronized(this) {
+            instance ?: HandoffController(context).also { instance = it }
+        }
+    }
+}
+
+private fun SongUi.toSongModel() = Song(
+    songId,
+    title,
+    artists,
+    album,
+    coverUrl.orEmpty(),
+    durationMs,
+    0,
+    playable,
+    recommendReason.orEmpty(),
+)
