@@ -5,7 +5,9 @@ import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.HttpRequestTimeoutException
 import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.forms.FormDataContent
+import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
@@ -30,7 +32,9 @@ import local.salt.netease.ncmapi.crypto.WeapiCodec
 import local.salt.netease.ncmapi.error.NcmException
 import local.salt.netease.ncmapi.internal.NcmJson
 import local.salt.netease.ncmapi.internal.int
+import local.salt.netease.ncmapi.internal.obj
 import local.salt.netease.ncmapi.session.AccountSession
+import local.salt.netease.ncmapi.session.Cookies
 import local.salt.netease.ncmapi.session.SessionToken
 import java.io.Closeable
 import java.io.IOException
@@ -74,6 +78,9 @@ internal data class NcmRequest(
     val sessionMode: SessionMode = SessionMode.REQUIRED,
     val acceptedCodes: Set<Int> = setOf(200),
     val cookieMode: ResponseCookieMode = ResponseCookieMode.ABSORB,
+    val getParameters: Map<String, String>? = null,
+    val anonymousId: String? = null,
+    val csrfInQuery: Boolean = false,
 )
 
 internal data class NcmResponse(
@@ -117,7 +124,9 @@ internal class NcmTransport(
                 }
                 if (!response.status.isSuccess()) throw httpError(response, statusCode(text, response))
                 val body = decode(text)
-                val code = body.int("code") ?: response.status.value
+                val code = body.int("code")
+                    ?: request.getParameters?.let { body.obj("data")?.int("code") }
+                    ?: response.status.value
                 logger.debug("NCM ${request.path} attempt=$attempt http=${response.status.value} code=$code")
                 if (code !in request.acceptedCodes) throw businessError(code)
                 if (token != null && request.cookieMode == ResponseCookieMode.ABSORB) {
@@ -176,16 +185,37 @@ internal class NcmTransport(
     }
 
     private suspend fun executeOnce(request: NcmRequest, token: SessionToken?): HttpResponse {
+        val base = config.baseUrl.trimEnd('/')
+        val url = base + request.path
+        // Keep query values out of request.path, which is used by diagnostics and retries.
+        if (request.getParameters != null) {
+            require(request.sessionMode == SessionMode.NONE && request.data.isEmpty())
+            val anonymous = request.anonymousId?.let { mapOf("NMTID" to it) }.orEmpty()
+            return client.get(url) {
+                request.getParameters.forEach { (name, value) -> parameter(name, value) }
+                header(HttpHeaders.UserAgent, USER_AGENT)
+                header(HttpHeaders.Referrer, "$base/")
+                header(HttpHeaders.Accept, "application/json, text/plain, */*")
+                header(HttpHeaders.CacheControl, "no-store")
+                header(HttpHeaders.Cookie, Cookies.header(anonymous))
+            }
+        }
         val data = request.data.toMutableMap()
-        if (token != null) data["csrf_token"] = token.csrf
+        if (token != null && !request.csrfInQuery) data["csrf_token"] = token.csrf
         val plaintext = NcmJson.encodeToString(
             JsonObject.serializer(),
             JsonObject(data.mapValues { (_, value) -> value.toJsonElement() }),
         )
         val form = codec.encrypt(plaintext)
-        return client.post(config.baseUrl.trimEnd('/') + request.path) {
+        return client.post(url) {
             header(HttpHeaders.UserAgent, USER_AGENT)
-            header(HttpHeaders.Referrer, config.baseUrl.trimEnd('/') + "/")
+            header(HttpHeaders.Referrer, "$base/")
+            if (request.csrfInQuery) {
+                parameter("csrf_token", token?.csrf.orEmpty())
+                header(HttpHeaders.Origin, base)
+                header(HttpHeaders.Accept, "application/json, text/plain, */*")
+                if (token == null) header(HttpHeaders.Cookie, Cookies.header(emptyMap()))
+            }
             if (token != null) header(HttpHeaders.Cookie, token.cookieHeader)
             contentType(ContentType.Application.FormUrlEncoded)
             setBody(FormDataContent(Parameters.build {

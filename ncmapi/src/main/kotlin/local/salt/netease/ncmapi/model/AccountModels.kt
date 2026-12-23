@@ -3,7 +3,12 @@ package local.salt.netease.ncmapi.model
 public data class QrChallenge(
     val key: String,
     val loginUrl: String,
-)
+) {
+    // Only the anonymous cookie issued for this code. Never include it in UI text or logs.
+    internal var anonymousId: String? = null
+
+    override fun toString(): String = "QrChallenge(redacted)"
+}
 
 public enum class QrStatus {
     WAITING,

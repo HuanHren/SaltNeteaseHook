@@ -14,6 +14,7 @@ import local.salt.netease.ncmapi.model.QrPoll
 import local.salt.netease.ncmapi.model.QrStatus
 import local.salt.netease.ncmapi.model.UserProfile
 import local.salt.netease.ncmapi.session.AccountSession
+import local.salt.netease.ncmapi.session.Cookies
 import local.salt.netease.ncmapi.transport.NcmRequest
 import local.salt.netease.ncmapi.transport.NcmTransport
 import local.salt.netease.ncmapi.transport.ResponseCookieMode
@@ -27,23 +28,28 @@ public class AccountApi internal constructor(
     public suspend fun createQrChallenge(): QrChallenge {
         val response = transport.request(
             NcmRequest(
-                path = "/weapi/login/qrcode/unikey",
-                data = mapOf("type" to "1"),
+                path = "/weapi/login/qrcode/unikey/",
+                data = mapOf("type" to 1),
+                csrfInQuery = true,
                 sessionMode = SessionMode.NONE,
                 cookieMode = ResponseCookieMode.DISCARD,
             ),
         )
-        val key = response.body.string("unikey")
+        val key = (response.body.string("unikey")?.takeIf { it.isNotBlank() }
+            ?: response.body.obj("data")?.string("unikey"))?.trim()?.takeIf { it.isNotEmpty() }
             ?: throw NcmException(NcmException.Kind.DECODE, "The QR response omitted unikey")
         val encodedKey = URLEncoder.encode(key, Charsets.UTF_8.name())
-        return QrChallenge(key, "https://music.163.com/login?codekey=$encodedKey")
+        return QrChallenge(key, "https://music.163.com/login?codekey=$encodedKey").apply {
+            anonymousId = Cookies.parseSetCookie(response.setCookies)["NMTID"]
+        }
     }
 
     public suspend fun pollQr(challenge: QrChallenge): QrPoll {
         val response = transport.request(
             NcmRequest(
-                path = "/weapi/login/qrcode/client/login",
-                data = mapOf("key" to challenge.key, "type" to "1"),
+                path = "/api/login/qrcode/client/login",
+                getParameters = mapOf("key" to challenge.key, "type" to "1"),
+                anonymousId = challenge.anonymousId,
                 sessionMode = SessionMode.NONE,
                 acceptedCodes = setOf(800, 801, 802, 803),
                 cookieMode = ResponseCookieMode.DISCARD,
@@ -58,6 +64,9 @@ public class AccountApi internal constructor(
         }
         if (status == QrStatus.CONFIRMED) {
             sessions.replaceSetCookies(response.setCookies, response.body.string("cookie"))
+        } else if (status == QrStatus.WAITING || status == QrStatus.SCANNED) {
+            val changes = Cookies.parseSetCookie(response.setCookies)
+            if ("NMTID" in changes) challenge.anonymousId = changes["NMTID"]
         }
         return QrPoll(status, response.body.string("message"))
     }
@@ -106,7 +115,7 @@ public class AccountApi internal constructor(
 
     public suspend fun profile(): UserProfile {
         val token = sessions.token()
-        val response = transport.request(NcmRequest("/weapi/w/nuser/account/get"))
+        val response = transport.request(NcmRequest("/weapi/nuser/account/get/", csrfInQuery = true))
         sessions.ensureCurrent(token)
         val account = response.body.obj("account")
         val profileJson = response.body.obj("profile")
