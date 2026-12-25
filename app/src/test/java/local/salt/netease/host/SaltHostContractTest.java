@@ -31,6 +31,20 @@ public class SaltHostContractTest {
         assertEquals("\u0528", newer.MEDIA_POSITION);
         assertTrue(newer.PLAYBACK_PUBLICATION.length()==1);
     }
+    @Test public void nativeMetadataAbiIsExactAndNeverGuessedOnOldHost() {
+        SaltHostContract old = SaltHostContract.forVersion(2026122201L);
+        SaltHostContract newer = SaltHostContract.forVersion(2026122401L);
+        assertFalse(old.hasNativeMetadataAbi());
+        assertNull(old.METADATA_LYRIC_CLASS);
+        assertTrue(newer.hasNativeMetadataAbi());
+        assertEquals("com.salt.music.service.SongPicture", newer.METADATA_COVER_CLASS);
+        assertEquals("decodeSongCover", newer.METADATA_COVER_DECODE);
+        assertEquals("androidx.media3.hz0", newer.METADATA_LYRIC_CLASS);
+        assertEquals("\u0529", newer.METADATA_LYRIC_READ);
+        assertEquals("\u0528", newer.METADATA_LYRIC_PARSE);
+        assertEquals("\u052a", newer.METADATA_LYRIC_DOCUMENT_FIELD);
+        assertEquals("\u0528", newer.METADATA_LYRIC_LINES_FIELD);
+    }
     @Test public void unsupportedHostNeverRetainsPreviousProfile() {
         HostObservationRegistry.beginHostInitialization(SaltHostContract.forVersion(2026122401L));
         try {

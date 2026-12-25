@@ -60,6 +60,7 @@ public class SaltPlayer1300Adapter implements HostAdapter {
     @Override
     public void cancel(String requestId) {
         requestGeneration++;
+        HostMetadataBindings.clear();
         post(adapter -> adapter.recovery.cancel(requestId));
     }
 
@@ -101,6 +102,7 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         closed = true;
         requestGeneration++;
         ACTIVE_ADAPTERS.remove(this);
+        HostMetadataBindings.clear();
         mainHandler.post(recovery::close);
     }
 
@@ -271,8 +273,13 @@ public class SaltPlayer1300Adapter implements HostAdapter {
                         (System.nanoTime() - started) / 1_000_000L,
                         "size=" + entry.getSize() + " durationMs=" + entry.getSong().getDurationMs());
             }
-            submitMethod.invoke(null, controller, hostSongs, snapshot.getStartIndex(),
-                    0L, 0L, 16);
+            HostMetadataBindings.bind(snapshot, hostSongs);
+            try {
+                submitMethod.invoke(null, controller, hostSongs, snapshot.getStartIndex(), 0L, 0L, 16);
+            } catch (Exception error) {
+                HostMetadataBindings.clear();
+                throw error;
+            }
         }
 
         @Override

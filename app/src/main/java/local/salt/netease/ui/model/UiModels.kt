@@ -129,6 +129,10 @@ data class HandoffUiState(
 
 data class DiscoverUiState(
     val dailySongs: List<SongUi> = emptyList(),
+    val homeNewSongs: List<SongUi> = emptyList(),
+    val homeNewAlbums: List<AlbumUi> = emptyList(),
+    val homeNewMusicLoading: Boolean = false,
+    val homeNewMusicError: String? = null,
     val dailyFeedbackPending: Boolean = false,
     val discoveryExtras: DiscoveryExtras = DiscoveryExtras(),
     val roamMode: local.salt.netease.ncmapi.model.RoamingMode = local.salt.netease.ncmapi.model.RoamingMode.DEFAULT,

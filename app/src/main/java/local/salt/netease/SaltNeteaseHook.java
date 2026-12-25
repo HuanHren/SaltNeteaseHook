@@ -12,6 +12,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 import local.salt.netease.host.HostObservationRegistry;
+import local.salt.netease.host.HostMetadataHooks;
 import local.salt.netease.host.HostServiceKeeper;
 import local.salt.netease.host.SaltHostContract;
 import local.salt.netease.host.SaltPlayer1300Adapter;
@@ -98,6 +99,7 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
             ClassLoader classLoader = activity.getClassLoader();
             HostObservationRegistry.beginHostInitialization(contract);
             installObserverHooks(classLoader, contract);
+            HostMetadataHooks.install(activity, classLoader, contract);
             initialized = true;
             HostUi.attach(activity);
             HostServiceKeeper.connect(activity);

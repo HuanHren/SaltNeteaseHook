@@ -1,12 +1,14 @@
 package local.salt.netease.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
 import local.salt.netease.ui.data.PreviewBridgeRepository
+import org.junit.Assert.assertEquals
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -26,6 +28,37 @@ class PreviewRenderTest {
         composeRule.waitForIdle()
         composeRule.onAllNodesWithText("发现").onFirst().assertIsDisplayed()
         composeRule.onNodeWithText("每日推荐").assertIsDisplayed()
+    }
+
+    @Test
+    fun dailyActionsAreVisibleOnlyInsideDedicatedPage() {
+        composeRule.setContent { BridgeApp(PreviewBridgeRepository(), darkTheme = false) }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("discover-home").assertIsDisplayed()
+        composeRule.onNodeWithText("刷新今日推荐").assertDoesNotExist()
+        composeRule.onNodeWithText("日推反馈").assertDoesNotExist()
+        composeRule.onNodeWithText("每日推荐").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("daily-detail").assertIsDisplayed()
+        composeRule.onNodeWithText("刷新今日推荐").assertIsDisplayed()
+        composeRule.onNodeWithText("播放全部").assertIsDisplayed()
+        composeRule.onNodeWithText("历史日推").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("历史日推").assertIsDisplayed()
+    }
+
+    @Test
+    fun dailySongTapHandsOffOneTrackAndPlayAllIsExplicit() {
+        val repository = PreviewBridgeRepository()
+        composeRule.setContent { BridgeApp(repository, darkTheme = false) }
+        composeRule.onNodeWithText("每日推荐").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithText("晨光").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(1L), repository.lastQueueSongIds)
+        composeRule.onNodeWithText("播放全部").performClick()
+        composeRule.waitForIdle()
+        assertEquals(listOf(1L, 2L), repository.lastQueueSongIds)
     }
 
     @Test

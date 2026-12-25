@@ -27,8 +27,30 @@ class PreviewBridgeRepository : BridgeRepository {
     )
     override val account = MutableStateFlow(AccountUi(1, "预览用户", null, true))
     override val handoff = MutableStateFlow(HandoffUiState())
+    var lastQueueSongIds: List<Long> = emptyList()
+        private set
 
     override suspend fun dailySongs() = songs
+    override suspend fun discoverExtras(
+        section: local.salt.netease.ui.model.DiscoverySection,
+        selection: String?,
+    ): local.salt.netease.ui.model.DiscoveryExtras {
+        val result = local.salt.netease.ui.model.DiscoveryExtras(section = section, selected = selection)
+        return when (section) {
+            local.salt.netease.ui.model.DiscoverySection.NEW_SONGS -> result.copy(songs = (1..6).map {
+                SongUi("new:$it", 100L + it, "新歌预览 $it", "预览歌手", "预览专辑", null, 0L, true)
+            })
+            local.salt.netease.ui.model.DiscoverySection.NEW_ALBUMS -> result.copy(albums = (1..6).map {
+                local.salt.netease.ui.model.AlbumUi(200L + it, "新碟预览 $it", "预览歌手", null, 3)
+            })
+            local.salt.netease.ui.model.DiscoverySection.HISTORY -> result.copy(choices = listOf("2026-12-24"),
+                songs = if (selection == null) emptyList() else songs.distinctBy { it.songId })
+            local.salt.netease.ui.model.DiscoverySection.CATEGORIES,
+            local.salt.netease.ui.model.DiscoverySection.QUALITY,
+            local.salt.netease.ui.model.DiscoverySection.RANKINGS -> result.copy(playlists = playlists)
+            else -> result
+        }
+    }
     override suspend fun recommendedPlaylists() = playlists
     override suspend fun rankings() = playlists
     override suspend fun hotPlaylists() = playlists
@@ -93,6 +115,7 @@ class PreviewBridgeRepository : BridgeRepository {
     override suspend fun clearCache() = 0L
     override suspend fun cacheUsage() = 128 * 1024 * 1024L
     override suspend fun playQueue(songs: List<SongUi>, startIndex: Int) {
+        lastQueueSongIds = songs.map { it.songId }
         val song = songs[startIndex]
         handoff.value = HandoffUiState(
             stage = PlaybackState.PLAYING,

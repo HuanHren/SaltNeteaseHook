@@ -67,10 +67,8 @@ fun Artwork(
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
 ) {
     val shape = RoundedCornerShape(corner)
-    val placeholderColors = listOf(
-        Color(0xFFE7EEF9), Color(0xFFF5E9E4), Color(0xFFE6F2ED), Color(0xFFF1EAF6),
-    )
-    val placeholderColor = placeholderColors[(title.hashCode().and(Int.MAX_VALUE)) % placeholderColors.size]
+    // Neutral, theme-derived surfaces (including dark mode), not arbitrary album colors.
+    val placeholderColor = SaltTheme.colors.subBackground
     var loaded by remember(url) { mutableStateOf(false) }
     val imageAlpha by animateFloatAsState(targetValue = if (loaded) 1f else 0f, label = "artwork")
     val baseModifier = Modifier.size(size)
@@ -185,11 +183,12 @@ fun SongRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .heightIn(min = 68.dp)
+            .heightIn(min = 64.dp)
+            .clip(RoundedCornerShape(16.dp))
             .clickable {
                 if (selectionMode) onSelectedChange?.invoke(!selected) else onClick()
             }
-            .padding(horizontal = 12.dp, vertical = 8.dp),
+            .padding(horizontal = 10.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         if (selectionMode) {
@@ -214,7 +213,7 @@ fun SongRow(
             }
             Spacer(Modifier.width(8.dp))
         }
-        Artwork(url = song.coverUrl, title = song.title, size = 48.dp)
+        Artwork(url = song.coverUrl, title = song.title, size = 46.dp, corner = 10.dp)
         Spacer(Modifier.width(12.dp))
         Column(modifier = Modifier.weight(1f)) {
             Text(

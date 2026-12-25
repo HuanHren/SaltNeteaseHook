@@ -11,7 +11,7 @@
 - 新版：`13.1.0` / `2026122401`（APK SHA-256 `c2353bb3ba39495aaa7061607b12a314a5885e73a715fccde1af60d059566a46`）
 - 新版已完成静态 DEX ABI 核对，实际悬浮入口、播放、歌词和封面待真机验证。
 - 模块不限定 CPU 架构；参考宿主安装包为 `arm64-v8a`
-- 当前模块版本：`1.0.0-beta.4` (10)
+- 当前模块版本：`1.0.0-beta.5` (11)
 
 ## 功能
 
@@ -81,8 +81,8 @@ pwsh -ExecutionPolicy Bypass -File .\build.ps1
 
 最终文件：
 
-- Debug：`SaltNeteaseHook-1.0.0-beta.4-debug.apk`
-- Release：`SaltNeteaseHook-1.0.0-beta.4.apk`
+- Debug：`SaltNeteaseHook-1.0.0-beta.5-debug.apk`
+- Release：`SaltNeteaseHook-1.0.0-beta.5.apk`
 
 ## 源码结构
 

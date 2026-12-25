@@ -29,6 +29,7 @@ class DiscoverViewModel(
     private var personalFmGeneration = 0L
     private var dailyGeneration = 0L
     private var extraGeneration = 0L
+    private var previewGeneration = 0L
     private val consumedExtraCursors = mutableSetOf<Long>()
 
     init {
@@ -38,6 +39,7 @@ class DiscoverViewModel(
                     generation++
                     dailyGeneration++
                     extraGeneration++
+                    previewGeneration++
                     roamGeneration++
                     personalFmGeneration++
                     initialized = true
@@ -55,6 +57,7 @@ class DiscoverViewModel(
     }
 
     fun refresh() {
+        refreshHomeNewMusic()
         val request = ++generation
         val dailyRequest = ++dailyGeneration
         mutableState.value = mutableState.value.copy(
@@ -95,6 +98,27 @@ class DiscoverViewModel(
                     dailyLoading = if (dailyRequest == dailyGeneration) false else mutableState.value.dailyLoading,
                     dailyError = if (dailyRequest == dailyGeneration) dailyResult.exceptionOrNull()?.let(ErrorMapper::message) else mutableState.value.dailyError,
                     recommendationError = errors.firstOrNull()?.let(ErrorMapper::message),
+                )
+            }
+        }
+    }
+
+    /** Independent homepage previews never replace the active full discovery section. */
+    private fun refreshHomeNewMusic() {
+        val request = ++previewGeneration
+        mutableState.value = mutableState.value.copy(homeNewMusicLoading = true, homeNewMusicError = null)
+        viewModelScope.launch {
+            supervisorScope {
+                val songs = async { runCatching { repository.discoverExtras(DiscoverySection.NEW_SONGS).songs } }
+                val albums = async { runCatching { repository.discoverExtras(DiscoverySection.NEW_ALBUMS).albums } }
+                val songResult = songs.await()
+                val albumResult = albums.await()
+                if (request != previewGeneration) return@supervisorScope
+                mutableState.value = mutableState.value.copy(
+                    homeNewSongs = songResult.getOrNull() ?: mutableState.value.homeNewSongs,
+                    homeNewAlbums = albumResult.getOrNull() ?: mutableState.value.homeNewAlbums,
+                    homeNewMusicLoading = false,
+                    homeNewMusicError = (songResult.exceptionOrNull() ?: albumResult.exceptionOrNull())?.let(ErrorMapper::message),
                 )
             }
         }
@@ -251,7 +275,7 @@ class DiscoverViewModel(
     private fun mergeBatches(previous: List<SongUi>, next: List<SongUi>): List<SongUi> =
         (previous + next).distinctBy { it.songId }.takeLast(120)
 
-    fun playDaily() = playFrom(mutableState.value.dailySongs, 0)
+    fun playDaily() = playFrom(mutableState.value.dailySongs.distinctBy { it.songId }, 0)
 
     fun playPersonalFm() = playFrom(mutableState.value.personalFmSongs, 0)
 

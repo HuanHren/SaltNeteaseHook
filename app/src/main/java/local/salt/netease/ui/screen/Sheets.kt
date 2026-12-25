@@ -59,7 +59,7 @@ fun SongMenuSheet(
         properties = SheetProperties(detents = listOf(SheetDetent.Content)),
     ) {
         RoundedColumn {
-            Item(onClick = onFromHere, text = "从这首开始", sub = "保留当前歌单顺序")
+            Item(onClick = onFromHere, text = "从这首开始播放列表", sub = "交接当前列表的全部队列，从本曲开始")
             Item(onClick = onLike, text = if (song?.liked == true) "取消喜欢" else "喜欢")
             Item(onClick = onLyrics, text = "查看歌词")
             Item(onClick = onManage, text = "加入歌单 / 管理")

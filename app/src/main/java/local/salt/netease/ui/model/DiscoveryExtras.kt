@@ -33,3 +33,10 @@ data class DiscoveryExtras(
     val loadingMore: Boolean = false,
     val moreError: String? = null,
 )
+
+/** Homepage previews are deliberately bounded. Full results live on dedicated routes. */
+fun DiscoverUiState.homePreviewSongGroups(): List<List<SongUi>> =
+    homeNewSongs.distinctBy { it.songId }.take(9).chunked(3)
+
+fun DiscoverUiState.homePreviewAlbumGroups(): List<List<AlbumUi>> =
+    homeNewAlbums.distinctBy { it.id }.take(9).chunked(3)

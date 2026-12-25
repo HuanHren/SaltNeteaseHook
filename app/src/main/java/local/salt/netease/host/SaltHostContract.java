@@ -45,6 +45,23 @@ public final class SaltHostContract {
     public final String MEDIA_POSITION;
     public final String MEDIA_SNAPSHOT_CLASS;
 
+    // 13.1.0 only: signatures and field types checked against user APK DEX.
+    public final String METADATA_COVER_CLASS;
+    public final String METADATA_COVER_DECODE;
+    public final String METADATA_COVER_CALLBACK_CLASS;
+    public final String METADATA_COVER_CONTINUATION_CLASS;
+    public final String METADATA_LYRIC_CLASS;
+    public final String METADATA_LYRIC_CALLBACK_CLASS;
+    public final String METADATA_LYRIC_FALLBACK_CLASS;
+    public final String METADATA_LYRIC_RESULT_CLASS;
+    public final String METADATA_LYRIC_FILE;
+    public final String METADATA_LYRIC_READ;
+    public final String METADATA_LYRIC_PARSE;
+    public final String METADATA_LYRIC_DOCUMENT_FIELD;
+    public final String METADATA_LYRIC_LINES_FIELD;
+
+    public boolean hasNativeMetadataAbi() { return METADATA_COVER_CLASS != null; }
+
     private SaltHostContract(boolean newer) {
         versionCode = newer ? 2026122401L : 2026122201L;
         versionName = newer ? "13.1.0" : "13.0.0";
@@ -83,6 +100,19 @@ public final class SaltHostContract {
         BUFFERING_ACTIVITY = Salt1300Contract.BUFFERING_ACTIVITY;
         MEDIA_ACTIVITY = Salt1300Contract.MEDIA_ACTIVITY;
         MEDIA_POSITION = Salt1300Contract.MEDIA_POSITION;
+        METADATA_COVER_CLASS = newer ? "com.salt.music.service.SongPicture" : null;
+        METADATA_COVER_DECODE = newer ? "decodeSongCover" : null;
+        METADATA_COVER_CALLBACK_CLASS = newer ? "androidx.media3.zb0" : null;
+        METADATA_COVER_CONTINUATION_CLASS = newer ? "androidx.media3.z0" : null;
+        METADATA_LYRIC_CLASS = newer ? "androidx.media3.hz0" : null;
+        METADATA_LYRIC_CALLBACK_CLASS = newer ? "androidx.media3.kb0" : null;
+        METADATA_LYRIC_FALLBACK_CLASS = newer ? "androidx.media3.s22" : null;
+        METADATA_LYRIC_RESULT_CLASS = newer ? "androidx.media3.a82" : null;
+        METADATA_LYRIC_FILE = newer ? "\u037f" : null;
+        METADATA_LYRIC_PARSE = newer ? "\u0528" : null;
+        METADATA_LYRIC_READ = newer ? "\u0529" : null;
+        METADATA_LYRIC_DOCUMENT_FIELD = newer ? "\u052a" : null;
+        METADATA_LYRIC_LINES_FIELD = newer ? "\u0528" : null;
         MEDIA_SNAPSHOT_CLASS = newer ? "androidx.media3.yi2" : "androidx.media3.zf2";
     }
 

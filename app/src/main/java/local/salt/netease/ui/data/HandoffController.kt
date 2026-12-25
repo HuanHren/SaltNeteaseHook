@@ -8,6 +8,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
 import local.salt.netease.handoff.RemoteHostAdapter
+import local.salt.netease.metadata.HostMetadataBridge
 import local.salt.netease.audio.AudioProviderRuntime
 import local.salt.netease.audio.AudioRequest
 import local.salt.netease.model.Song
@@ -64,6 +65,7 @@ class HandoffController private constructor(context: Context, private val client
     @Volatile private var currentCallback: ((PlaybackReceipt, QueueSnapshot?) -> Unit)? = null
 
     init {
+        HostMetadataBridge.initialize(client)
         reportingScope.launch {
             client.session.state.collect { info ->
                 val previousGeneration = observedGeneration
@@ -87,6 +89,7 @@ class HandoffController private constructor(context: Context, private val client
     }
 
     fun onAccountChanged(previousAccountId: Long?) {
+        HostMetadataBridge.clear()
         coordinator.reset()
         adapter.pause()
         recordTracker.onAccountChanged()
@@ -166,6 +169,21 @@ class HandoffController private constructor(context: Context, private val client
     }
 
     private fun publish(receipt: PlaybackReceipt, snapshot: QueueSnapshot?) {
+        if (snapshot != null) {
+            when (receipt.state) {
+                local.salt.netease.playback.PlaybackState.QUEUE_CONFIRMED,
+                local.salt.netease.playback.PlaybackState.PLAYBACK_CONFIRMED,
+                local.salt.netease.playback.PlaybackState.PLAYING,
+                local.salt.netease.playback.PlaybackState.PAUSED,
+                local.salt.netease.playback.PlaybackState.BUFFERING ->
+                    HostMetadataBridge.advance(snapshot.requestId, snapshot.queueId, receipt.entryId)
+                local.salt.netease.playback.PlaybackState.CANCELLED,
+                local.salt.netease.playback.PlaybackState.FAILED,
+                local.salt.netease.playback.PlaybackState.TIMEOUT ->
+                    HostMetadataBridge.clearRequest(snapshot.requestId)
+                else -> Unit
+            }
+        }
         val grant = audioRuntime.lastGrant
         val entry = snapshot?.findEntry(receipt.entryId)
         val song = entry?.song

@@ -1,0 +1,52 @@
+package local.salt.netease.metadata;
+
+import static org.junit.Assert.*;
+import org.junit.Test;
+import java.io.ByteArrayInputStream;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public class HostLyricZipTest {
+    @Test public void nativeTrackEntriesContainOnlySuppliedSyntheticText() throws Exception {
+        byte[] bytes = HostLyricZip.build(90, "fixture", "[00:01.50]synthetic line",
+                "[00:01.50]synthetic translation", "[00:01.50]synthetic spelling");
+        assertNotNull(bytes);
+        Map<String, String> files = new HashMap<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) {
+                ByteArrayOutputStream output = new ByteArrayOutputStream();
+                byte[] buffer = new byte[128];
+                int size;
+                while ((size = zip.read(buffer)) != -1) output.write(buffer, 0, size);
+                files.put(entry.getName(), new String(output.toByteArray(), StandardCharsets.UTF_8));
+            }
+        }
+        assertEquals(3, files.size());
+        assertEquals("[00:01.50]synthetic line", files.get("track.lrc"));
+        assertEquals("[00:01.50]synthetic translation", files.get("track_trans.lrc"));
+        assertEquals("[00:01.50]synthetic spelling", files.get("track_pron.lrc"));
+    }
+
+    @Test public void malformedOptionalTranslationDoesNotHideValidOriginal() throws Exception {
+        byte[] bytes = HostLyricZip.build(90, "fixture", "[00:01.50]synthetic line",
+                "[00:99.50]invalid time", "[00:01.50]synthetic spelling");
+        assertNotNull(bytes);
+        java.util.Set<String> names = new java.util.HashSet<>();
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            ZipEntry entry;
+            while ((entry = zip.getNextEntry()) != null) names.add(entry.getName());
+        }
+        assertEquals(new java.util.HashSet<>(java.util.Arrays.asList("track.lrc", "track_pron.lrc")), names);
+    }
+
+    @Test public void noOriginalTimedLyricsDoesNotFabricateNativePackage() throws Exception {
+        assertNull(HostLyricZip.build(90, "fixture", "", "[00:01]translation only", null));
+        assertNull(HostLyricZip.build(90, "fixture", "instrumental text", null, null));
+        assertNull(HostLyricZip.build(90, "fixture", "[00:01]" + new String(new char[HostLyricZip.MAX_BYTES]), null, null));
+    }
+}

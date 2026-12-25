@@ -12,6 +12,13 @@ import local.salt.netease.ncmapi.transport.SessionMode
 public class LyricApi internal constructor(private val transport: NcmTransport) {
     public suspend fun get(songId: Long): Lyric = fetch(songId, enhanced = false)
 
+    /** Current host handoff only: pin authenticated metadata to its original session.
+     * Anonymous handoffs use a truly anonymous request, never new-account cookies. */
+    public suspend fun getForSession(songId: Long, session: local.salt.netease.ncmapi.session.SessionInfo): Lyric {
+        require(!session.loggedIn || session.accountId != null)
+        return fetch(songId, enhanced = false, session = session)
+    }
+
     public suspend fun getEnhanced(songId: Long): Lyric {
         val lyric = try {
             fetch(songId, enhanced = true)
@@ -61,7 +68,8 @@ public class LyricApi internal constructor(private val transport: NcmTransport) 
             crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI)).body
     }
 
-    private suspend fun fetch(songId: Long, enhanced: Boolean): Lyric {
+    private suspend fun fetch(songId: Long, enhanced: Boolean,
+        session: local.salt.netease.ncmapi.session.SessionInfo? = null): Lyric {
         require(songId > 0)
         val fields = if (enhanced) {
             mapOf("id" to songId, "cp" to false, "lv" to 0, "kv" to 0, "tv" to 0,
@@ -72,7 +80,14 @@ public class LyricApi internal constructor(private val transport: NcmTransport) 
         val body = transport.request(
             NcmRequest(
                 path = if (enhanced) "/weapi/song/lyric/v1" else "/weapi/song/lyric",
-                sessionMode = SessionMode.OPTIONAL,
+                sessionMode = when {
+                    session == null -> SessionMode.OPTIONAL
+                    session.loggedIn -> SessionMode.REQUIRED
+                    else -> SessionMode.NONE
+                },
+                expectedAccountId = session?.takeIf { it.loggedIn }?.accountId,
+                expectedGeneration = session?.takeIf { it.loggedIn }?.generation,
+                maxRetries = if (session == null) null else 0,
                 data = fields,
             ),
         ).body

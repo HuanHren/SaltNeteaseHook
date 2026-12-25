@@ -386,7 +386,8 @@ fun PlaylistDetailScreen(
                     val selected = selectedIds.contains(song.entryId)
                     SongRow(
                         song = song,
-                        onClick = { onPlayFrom(detail.songs, index) },
+                        // A row means one song; full queue transfer requires an explicit action.
+                        onClick = { onPlayFrom(listOf(song), 0) },
                         onMore = { onMore(song, index) },
                         playing = state.handoff.currentEntryId == song.entryId,
                         selectionMode = selectionMode,

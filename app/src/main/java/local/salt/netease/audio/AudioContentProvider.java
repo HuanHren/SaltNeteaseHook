@@ -6,6 +6,8 @@ import android.database.Cursor;
 import android.database.MatrixCursor;
 import android.net.Uri;
 import android.os.Build;
+import android.os.Bundle;
+import local.salt.netease.metadata.HostMetadataBridge;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.os.storage.StorageManager;
@@ -93,6 +95,15 @@ public final class AudioContentProvider extends ContentProvider {
                     + error.getClass().getSimpleName());
             throw new IllegalStateException("Cannot inspect authorized audio", error);
         }
+    }
+
+    @Override
+    public Bundle call(String method, String arg, Bundle extras) {
+        HandoffCallerPolicy.requireHostOrModule(getContext());
+        if (HostMetadataBridge.METHOD.equals(method)) {
+            return HostMetadataBridge.read(extras);
+        }
+        return super.call(method, arg, extras);
     }
 
     @Override

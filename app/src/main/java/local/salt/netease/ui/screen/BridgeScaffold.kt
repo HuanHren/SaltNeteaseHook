@@ -52,8 +52,7 @@ import local.salt.netease.ui.MineViewModel
 import local.salt.netease.ui.SearchViewModel
 import local.salt.netease.ui.data.BridgeRepository
 import local.salt.netease.ui.model.Destination
-import local.salt.netease.ui.model.PlaylistDetailUi
-import local.salt.netease.ui.model.PlaylistUi
+import local.salt.netease.ui.model.DiscoverySection
 import local.salt.netease.ui.model.SongUi
 import local.salt.netease.ui.model.SearchType
 
@@ -78,6 +77,7 @@ fun BridgeScaffold(
     val mineState by mine.state.collectAsState()
     var destination by rememberSaveable { mutableStateOf(initialDestination) }
     var dailyDetail by remember { mutableStateOf(initialDetail == "daily") }
+    var discoverPanel by remember { mutableStateOf<String?>(null) }
     var playlistId by remember {
         mutableStateOf(if (initialDetail == "playlist" && initialId >= 0L) initialId else null)
     }
@@ -99,6 +99,10 @@ fun BridgeScaffold(
     var initialSheetOpened by remember { mutableStateOf(false) }
     val glassSource = rememberGlassSource()
 
+    val openDiscoverSection: (DiscoverySection, String?) -> Unit = { section, selection ->
+        discoverPanel = "discover:${section.name}"
+        discover.openDiscovery(section, selection)
+    }
     val openPlaylist: (Long) -> Unit = { id ->
         playlistId = id
         library.openPlaylist(id)
@@ -161,7 +165,7 @@ fun BridgeScaffold(
         if (songs.isEmpty()) return@LaunchedEffect
         val song = songs.first()
         when (initialSheet) {
-            "play" -> library.playFrom(songs, 0)
+            "play" -> library.playFrom(listOf(song), 0)
             "menu" -> {
                 menuSong = song
                 menuIndex = 0
@@ -176,11 +180,14 @@ fun BridgeScaffold(
         }
     }
 
-    BackHandler(enabled = dailyDetail || playlistId != null || artistId != null || albumId != null) {
-        dailyDetail = false
-        playlistId = null
-        artistId = null
-        albumId = null
+    BackHandler(enabled = dailyDetail || discoverPanel != null || playlistId != null || artistId != null || albumId != null) {
+        when {
+            artistId != null -> artistId = null
+            albumId != null -> albumId = null
+            playlistId != null -> playlistId = null
+            discoverPanel != null -> discoverPanel = null
+            else -> dailyDetail = false
+        }
     }
     SharedTransitionLayout {
         BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
@@ -195,8 +202,9 @@ fun BridgeScaffold(
                 val detailKey = when {
                     artistId != null -> "artist:$artistId"
                     albumId != null -> "album:$albumId"
-                    dailyDetail -> "daily"
                     playlistId != null -> "playlist:$playlistId"
+                    discoverPanel != null -> requireNotNull(discoverPanel)
+                    dailyDetail -> "daily"
                     else -> "root"
                 }
                 val reduceMotion = mineState.reduceMotion
@@ -223,34 +231,44 @@ fun BridgeScaffold(
                             onSong = { song -> library.playFrom(listOf(song), 0) },
                             onMore = { song, index, songs -> openMenu(song, index, songs) },
                         )
-                        key == "daily" -> {
-                            val state = discoverState
-                            val playlist = PlaylistUi(
-                                -1, "每日推荐", state.dailySongs.firstOrNull()?.coverUrl,
-                                state.dailySongs.size, "网易云", false, false,
-                            )
-                            val detail = PlaylistDetailUi(
-                                playlist, state.dailySongs, state.dailySongs.size, state.dailySongs.size, 0,
-                            )
-                            PlaylistDetailScreen(
-                                state = local.salt.netease.ui.model.LibraryUiState(
-                                    detail = detail,
-                                    detailLoading = state.dailyLoading,
-                                    detailError = state.dailyError,
-                                    handoff = state.handoff,
-                                ),
-                                onBack = { dailyDetail = false },
-                                onLoadMore = discover::refresh,
-                                onPlayAll = discover::playDaily,
-                                onPlayFrom = discover::playFrom,
-                                onMore = { song, index -> openMenu(song, index, state.dailySongs) },
-                                onBatchRemove = {},
-                                coverKey = "daily:${state.dailySongs.firstOrNull()?.entryId}",
-                                sharedTransitionScope = this@SharedTransitionLayout,
-                                animatedVisibilityScope = this@AnimatedContent,
-                                reduceMotion = reduceMotion,
-                            )
-                        }
+                        key == "daily" -> DailyScreen(
+                            state = discoverState,
+                            onBack = { dailyDetail = false },
+                            onPlayAll = discover::playDaily,
+                            onRefreshDaily = discover::refreshDaily,
+                            onHistory = { openDiscoverSection(DiscoverySection.HISTORY, null) },
+                            onSong = discover::playSong,
+                            onMore = { song, index, songs -> openMenu(song, index, songs) },
+                            onCaptureAccountScope = repository::captureAccountScope,
+                            onDislikeDaily = discover::dislikeDaily,
+                        )
+                        key == "discover-radio" -> RadioDiscoverScreen(
+                            state = discoverState,
+                            onBack = { discoverPanel = null },
+                            onRoam = discover::loadRoam,
+                            onPersonalFm = discover::loadPersonalFm,
+                            onPlayPersonalFm = discover::playPersonalFm,
+                            onRoamingMode = discover::selectRoamingMode,
+                            onPlayRoam = { discoverState.roam?.songs?.let { discover.playFrom(it, 0) } },
+                            onSong = discover::playSong,
+                            onMore = { song, index, songs -> openMenu(song, index, songs) },
+                            onCaptureAccountScope = repository::captureAccountScope,
+                            onTrashFm = discover::trashFmSong,
+                        )
+                        key.startsWith("discover:") -> DiscoverySectionScreen(
+                            state = discoverState,
+                            requestedSection = DiscoverySection.valueOf(key.removePrefix("discover:")),
+                            onBack = { discoverPanel = null },
+                            onOpenDiscovery = openDiscoverSection,
+                            onLoadMoreDiscovery = discover::loadMoreDiscovery,
+                            onOpenPlaylist = openPlaylist,
+                            onOpenAlbum = { albumId = it },
+                            onOpenArtist = { artistId = it },
+                            onSong = discover::playSong,
+                            onMore = { song, index, songs -> openMenu(song, index, songs) },
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                        )
                         key.startsWith("playlist:") -> PlaylistDetailScreen(
                             state = libraryState,
                             onBack = { playlistId = null },
@@ -275,29 +293,16 @@ fun BridgeScaffold(
                             Destination.Discover -> DiscoverScreen(
                                 state = discoverState,
                                 onRefresh = discover::refresh,
-                                onRoam = discover::loadRoam,
-                                onRefreshDaily = discover::refreshDaily,
-                                onDislikeDaily = discover::dislikeDaily,
-                                onCaptureAccountScope = repository::captureAccountScope,
-                                onOpenDiscovery = discover::openDiscovery,
-                                onRoamingMode = discover::selectRoamingMode,
-                                onOpenAlbum = { albumId = it },
-                                onOpenArtist = { artistId = it },
-                                onLoadMoreDiscovery = discover::loadMoreDiscovery,
-                                onPlayRoam = { discoverState.roam?.songs?.let { discover.playFrom(it, 0) } },
-                                onPersonalFm = discover::loadPersonalFm,
-                                onTrashFm = discover::trashFmSong,
-                                onPlayPersonalFm = discover::playPersonalFm,
+                                onSearch = { destination = Destination.Search },
                                 onOpenDaily = { dailyDetail = true },
-                                onPlayDaily = discover::playDaily,
+                                onOpenRadio = { discoverPanel = "discover-radio" },
+                                onOpenDiscovery = openDiscoverSection,
                                 onOpenPlaylist = openPlaylist,
-                                onOpenSalt = repository::openSaltPlayer,
+                                onOpenAlbum = { albumId = it },
                                 onSong = discover::playSong,
                                 onMore = { song, index, songs -> openMenu(song, index, songs) },
-                                coverKey = "daily:${discoverState.dailySongs.firstOrNull()?.entryId}",
                                 sharedTransitionScope = this@SharedTransitionLayout,
                                 animatedVisibilityScope = this@AnimatedContent,
-                                reduceMotion = reduceMotion,
                             )
                             Destination.Search -> SearchScreen(
                                 state = searchState,
@@ -372,6 +377,7 @@ fun BridgeScaffold(
             val glassEnabled = mineState.glassEnabled
             val selectRoot: (Destination) -> Unit = {
                 dailyDetail = false
+                discoverPanel = null
                 playlistId = null
                 artistId = null
                 albumId = null

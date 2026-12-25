@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [string]$Output = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'SaltNeteaseHook-1.0.0-beta.4.apk'),
+    [string]$Output = (Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) 'SaltNeteaseHook-1.0.0-beta.5.apk'),
     [string]$BuildTools = 'D:\Dev\Android\Sdk\build-tools\37.0.0',
     [switch]$Offline
 )
@@ -99,7 +99,7 @@ if ($LASTEXITCODE -ne 0) {
 $hash = Get-FileHash -Algorithm SHA256 -LiteralPath $Output
 $debugSource = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\app-debug.apk'
 $debugAligned = Join-Path $PSScriptRoot 'app\build\outputs\apk\debug\SaltNeteaseHook-debug-aligned.apk'
-$debugOutput = Join-Path (Split-Path -Parent $Output) 'SaltNeteaseHook-1.0.0-beta.4-debug.apk'
+$debugOutput = Join-Path (Split-Path -Parent $Output) 'SaltNeteaseHook-1.0.0-beta.5-debug.apk'
 if (-not (Test-Path -LiteralPath $debugSource -PathType Leaf)) {
     throw "Debug APK not found: $debugSource"
 }

@@ -13,6 +13,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import local.salt.netease.playback.QueueEntry;
+import local.salt.netease.metadata.HostMetadataBridge;
 import local.salt.netease.playback.QueueSnapshot;
 
 /** UID-checked, transactional IPC boundary between the module UI and injected host processes. */
@@ -84,6 +85,7 @@ public final class HandoffService extends Service {
                 QueueSnapshot snapshot = grantAudioPermissions(manifest, grantedAudio);
                 Log.i(TAG, "Manifest ready: entries=" + snapshot.getEntries().size()
                         + " audioGrants=" + grantedAudio.size());
+                HostMetadataBridge.stage(snapshot);
                 host.submit(manifestUri, callback);
                 Log.i(TAG, "Host dispatch returned");
             } catch (Exception error) {
@@ -95,6 +97,7 @@ public final class HandoffService extends Service {
                     revokeAudio(grantedAudio);
                     QueueManifestProvider.remove(manifest.getLastPathSegment());
                 }
+                HostMetadataBridge.clear();
                 Log.w(TAG, "Queue dispatch failed: " + error.getClass().getSimpleName());
                 if (error instanceof RemoteException) {
                     throw (RemoteException) error;
@@ -203,6 +206,7 @@ public final class HandoffService extends Service {
         }
 
         private void releaseActive() {
+            HostMetadataBridge.clear();
             if (activeManifest != null) {
                 Uri manifest = Uri.parse(activeManifest);
                 revokeManifest(manifest);
