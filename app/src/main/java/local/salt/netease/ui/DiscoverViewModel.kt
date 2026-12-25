@@ -81,12 +81,15 @@ class DiscoverViewModel(
                 val recentPlaysResult = recentPlays.await()
                 val recentSelectionsResult = recentSelections.await()
                 if (request != generation) return@supervisorScope
-                val errors = listOfNotNull(
-                    dailyResult.exceptionOrNull(),
-                    recommendedResult.exceptionOrNull(),
-                    hotResult.exceptionOrNull(),
-                    rankingsResult.exceptionOrNull(),
-                )
+                // Daily songs belong to the independent daily screen. Report every failed
+                // homepage list by name; a list endpoint's 404 does not identify a removed song.
+                val errors = listOf(
+                    "推荐歌单" to recommendedResult.exceptionOrNull(),
+                    "热门歌单" to hotResult.exceptionOrNull(),
+                    "排行榜" to rankingsResult.exceptionOrNull(),
+                ).mapNotNull { (section, error) ->
+                    error?.let { "$section：${ErrorMapper.discoveryListMessage(it)}" }
+                }
                 mutableState.value = mutableState.value.copy(
                     dailySongs = if (dailyRequest == dailyGeneration) dailyResult.getOrNull() ?: mutableState.value.dailySongs else mutableState.value.dailySongs,
                     recommended = recommendedResult.getOrNull() ?: mutableState.value.recommended,
@@ -96,8 +99,8 @@ class DiscoverViewModel(
                     recentSelections = recentSelectionsResult.getOrNull()
                         ?: mutableState.value.recentSelections,
                     dailyLoading = if (dailyRequest == dailyGeneration) false else mutableState.value.dailyLoading,
-                    dailyError = if (dailyRequest == dailyGeneration) dailyResult.exceptionOrNull()?.let(ErrorMapper::message) else mutableState.value.dailyError,
-                    recommendationError = errors.firstOrNull()?.let(ErrorMapper::message),
+                    dailyError = if (dailyRequest == dailyGeneration) dailyResult.exceptionOrNull()?.let(ErrorMapper::discoveryListMessage) else mutableState.value.dailyError,
+                    recommendationError = errors.takeIf { it.isNotEmpty() }?.joinToString("\n"),
                 )
             }
         }
@@ -197,7 +200,7 @@ class DiscoverViewModel(
             if (request != dailyGeneration) return@launch
             mutableState.value = mutableState.value.copy(
                 dailySongs = result.getOrNull() ?: mutableState.value.dailySongs,
-                dailyLoading = false, dailyError = result.exceptionOrNull()?.let(ErrorMapper::message))
+                dailyLoading = false, dailyError = result.exceptionOrNull()?.let(ErrorMapper::discoveryListMessage))
         }
     }
 

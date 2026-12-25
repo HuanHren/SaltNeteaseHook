@@ -128,6 +128,10 @@ public final class SingleFlight<K, V> implements AutoCloseable {
         }
     }
 
+    boolean hasInFlight() {
+        synchronized (lock) { return !flights.isEmpty(); }
+    }
+
     @Override
     public void close() {
         synchronized (lock) {

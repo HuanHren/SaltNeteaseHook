@@ -72,6 +72,9 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
         if (initialized || unsupported) {
             if (initialized) {
                 HostUi.attach(activity);
+                // Bounded retries may have been exhausted while the Activity was away.
+                // Re-arm only on the ordinary supported host lifecycle, not a background timer.
+                HostServiceKeeper.connect(activity);
                 HostBridgeConnector.connect(activity);
                 runRequestedLocalProbe(activity);
             }

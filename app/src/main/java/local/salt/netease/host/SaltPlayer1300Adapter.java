@@ -5,6 +5,9 @@ import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.media.AudioManager;
+import android.media.AudioDeviceInfo;
 
 import java.lang.reflect.Method;
 import java.util.ArrayList;
@@ -31,7 +34,10 @@ public class SaltPlayer1300Adapter implements HostAdapter {
     private final RealHost host;
     private final HostRecoveryController recovery;
     private volatile boolean closed;
-    private int requestGeneration;
+    private volatile int requestGeneration;
+    private int outputProbeGeneration = -1;
+    private int outputProbeAttempts;
+    private boolean outputProbePending;
 
     public SaltPlayer1300Adapter(Context context) {
         Context applicationContext = context.getApplicationContext();
@@ -150,11 +156,34 @@ public class SaltPlayer1300Adapter implements HostAdapter {
             if (!closed) {
                 try {
                     action.run(this);
+                    maybeScheduleOutputProbe();
                 } catch (Throwable error) {
                     XposedBridge.log("SaltNeteaseHook: host request failed safely");
                 }
             }
         });
+    }
+
+    /** Observe (never redispatch) a few times after an output mismatch. */
+    private void maybeScheduleOutputProbe() {
+        int generation = requestGeneration;
+        if (outputProbeGeneration != generation) {
+            outputProbeGeneration = generation;
+            outputProbeAttempts = 0;
+            outputProbePending = false;
+        }
+        if (!recovery.isOutputUnconfirmed()) {
+            outputProbeAttempts = 0;
+            return;
+        }
+        if (outputProbePending || outputProbeAttempts >= 3 || closed) return;
+        outputProbePending = true;
+        mainHandler.postDelayed(() -> {
+            if (closed || generation != requestGeneration) return;
+            outputProbePending = false;
+            outputProbeAttempts++;
+            if (recovery.observeOutputIfUnconfirmed()) maybeScheduleOutputProbe();
+        }, 750L);
     }
 
     private static void postActive(AdapterAction action) {
@@ -172,6 +201,7 @@ public class SaltPlayer1300Adapter implements HostAdapter {
                 return;
             }
             recovery.onHostServiceStarted();
+            maybeScheduleOutputProbe();
             pollReadiness(generation, attempt + 1);
         }, 200L);
     }
@@ -201,6 +231,10 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         private Throwable contractError;
         private String loggedContractError;
         private String lastReadiness;
+        private String lastOutputLogKey;
+        private HostDirectDiagnostics.Binding directDiagnostics;
+        private boolean directDiagnosticsResolved;
+        private long lastOutputLogMs;
 
         RealHost(Context context, ClassLoader classLoader) {
             this.context = context;
@@ -328,8 +362,9 @@ public class SaltPlayer1300Adapter implements HostAdapter {
 
         @Override
         public void onHostError(String stage, Throwable error) {
-            XposedBridge.log("SaltNeteaseHook: host stage failed=" + stage);
-            XposedBridge.log(error);
+            // Throwable messages can contain a signed audio URL. Log type only here.
+            XposedBridge.log("SaltNeteaseHook: host stage failed=" + stage
+                    + " errorType=" + error.getClass().getSimpleName());
         }
 
         @Override
@@ -341,11 +376,46 @@ public class SaltPlayer1300Adapter implements HostAdapter {
 
         @Override
         public void onHostState(HostStateSnapshot state, boolean queueMatches) {
-            XposedBridge.log("SaltNeteaseHook: host queue count=" + state.normalSongIds.size()
-                    + " matches=" + queueMatches + " active=" + state.activeSongId
-                    + " published=" + state.publishedSongId
-                    + " playing=" + state.controllerPlaying
-                    + " output=" + state.outputActive);
+            String key = " matches=" + queueMatches + " playing=" + state.controllerPlaying
+                    + " output=" + state.outputActive + " buffering=" + state.buffering
+                    + " playbackAvailable=" + state.playbackAvailable;
+            long now = SystemClock.elapsedRealtime();
+            if (key.equals(lastOutputLogKey) && now - lastOutputLogMs < 2000L) return;
+            lastOutputLogKey = key;
+            lastOutputLogMs = now;
+            String detail = "host queue count=" + state.normalSongIds.size() + key
+                    + " positionMs=" + state.positionMs;
+            if (contract != null && contract.versionCode == 2026122401L
+                    && HostObservationRegistry.getContract() == contract) {
+                if (!directDiagnosticsResolved) {
+                    directDiagnosticsResolved = true;
+                    directDiagnostics = HostDirectDiagnostics.forContract(contract, classLoader);
+                }
+                detail += " " + (directDiagnostics != null ? directDiagnostics.observe()
+                        : HostDirectDiagnostics.unknown());
+            }
+            // Public Android observations are independent of the host output flag.
+            // isMusicActive is system-wide, and connected route types are not proof of
+            // the active route or of audible PCM. Never change volume or audio focus.
+            try {
+                AudioManager manager = (AudioManager) context.getSystemService(Context.AUDIO_SERVICE);
+                if (manager != null) {
+                    java.util.Set<Integer> outputTypes = new java.util.TreeSet<>();
+                    for (AudioDeviceInfo device : manager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)) {
+                        outputTypes.add(device.getType());
+                    }
+                    detail += " systemMusicActive=" + manager.isMusicActive()
+                            + " musicVolume=" + manager.getStreamVolume(AudioManager.STREAM_MUSIC)
+                            + "/" + manager.getStreamMaxVolume(AudioManager.STREAM_MUSIC)
+                            + " musicMuted=" + manager.isStreamMute(AudioManager.STREAM_MUSIC)
+                            + " connectedOutputTypes=" + outputTypes;
+                }
+            } catch (Throwable unavailable) {
+                detail += " systemAudioObservation=unavailable";
+            }
+            XposedBridge.log("SaltNeteaseHook: " + detail);
+            PlaybackDiagnostics.record(null, null, PlaybackDiagnostics.Stage.HOST_OUTPUT_OBSERVED,
+                    PlaybackDiagnostics.Outcome.SUCCESS, 0L, detail, null);
         }
 
         void startService(String action) {

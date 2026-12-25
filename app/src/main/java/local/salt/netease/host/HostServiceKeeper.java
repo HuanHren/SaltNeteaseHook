@@ -10,6 +10,7 @@ import android.os.Looper;
 
 import de.robv.android.xposed.XposedBridge;
 import local.salt.netease.handoff.HandoffContract;
+import local.salt.netease.handoff.ServiceBindingState;
 
 /**
  * Keeps Salt's non-exported MusicService bound from inside the host process. The module UI cannot
@@ -34,8 +35,8 @@ public final class HostServiceKeeper implements ServiceConnection {
         }
     };
 
-    private boolean binding;
-    private boolean connected;
+    private final ServiceBindingState<IBinder> connection = new ServiceBindingState<>();
+    private IBinder.DeathRecipient deathRecipient;
     private boolean retryScheduled;
     private boolean closed;
     private int retryAttempts;
@@ -52,9 +53,7 @@ public final class HostServiceKeeper implements ServiceConnection {
         if (instance == null) {
             instance = new HostServiceKeeper(context);
         }
-        instance.closed = false;
-        instance.retryAttempts = 0;
-        instance.bind();
+        instance.rearm();
     }
 
     /** Re-arms a stopped/rejected binding without restarting an already busy controller. */
@@ -69,31 +68,45 @@ public final class HostServiceKeeper implements ServiceConnection {
         }
     }
 
+    private synchronized void rearm() {
+        if (closed) return;
+        retryAttempts = 0;
+        bind();
+    }
+
     private synchronized void bind() {
-        if (closed || binding || connected) {
+        if (closed || !connection.canBind()) {
             return;
         }
         cancelRetry();
         Intent intent = new Intent().setClassName(HandoffContract.HOST_PACKAGE, MUSIC_SERVICE);
         try {
-            binding = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
-            log("MusicService keepalive bind requested=" + binding);
-            if (!binding) {
+            boolean bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
+            connection.markBound(bound);
+            log("MusicService keepalive bind requested=" + bound);
+            if (!bound) {
                 scheduleRetry();
             }
         } catch (Throwable error) {
-            binding = false;
+            connection.markBound(false);
             log("MusicService keepalive bind failed=" + error.getClass().getSimpleName());
             scheduleRetry();
         }
     }
 
     @Override
-    public synchronized void onServiceConnected(ComponentName name, IBinder service) {
-        if (closed) {
+    public synchronized void onServiceConnected(ComponentName name, IBinder binder) {
+        if (closed || connection.canBind() || connection.current() == binder) return;
+        clearConnected(connection.current());
+        if (!connection.connect(binder)) return;
+        IBinder.DeathRecipient recipient = () -> mainHandler.post(() -> onBinderDied(binder));
+        deathRecipient = recipient;
+        try {
+            binder.linkToDeath(recipient, 0);
+        } catch (Exception failure) {
+            reconnect();
             return;
         }
-        connected = true;
         retryAttempts = 0;
         cancelRetry();
         HostObservationRegistry.setServiceReady(true);
@@ -103,10 +116,8 @@ public final class HostServiceKeeper implements ServiceConnection {
 
     @Override
     public synchronized void onServiceDisconnected(ComponentName name) {
-        connected = false;
-        binding = false;
-        HostObservationRegistry.setServiceReady(false);
-        scheduleRetry();
+        clearConnected(connection.current());
+        // Temporary disconnect: continue waiting on the framework-owned binding.
     }
 
     @Override
@@ -119,15 +130,33 @@ public final class HostServiceKeeper implements ServiceConnection {
         reconnect();
     }
 
-    private void reconnect() {
-        connected = false;
+    private synchronized void onBinderDied(IBinder binder) {
+        if (!closed) clearConnected(binder);
+    }
+
+    private void clearConnected(IBinder binder) {
+        if (!connection.disconnect(binder)) return;
+        unlinkDeath(binder);
         HostObservationRegistry.setServiceReady(false);
+    }
+
+    private void unlinkDeath(IBinder binder) {
+        IBinder.DeathRecipient recipient = deathRecipient;
+        deathRecipient = null;
+        if (binder != null && recipient != null) {
+            try { binder.unlinkToDeath(recipient, 0); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void reconnect() {
+        if (closed) return;
+        clearConnected(connection.current());
         unbindQuietly();
         scheduleRetry();
     }
 
     private void scheduleRetry() {
-        if (closed || retryScheduled || connected) {
+        if (closed || retryScheduled || !connection.canBind()) {
             return;
         }
         if (retryAttempts >= MAX_RETRY_ATTEMPTS) {
@@ -146,24 +175,17 @@ public final class HostServiceKeeper implements ServiceConnection {
         mainHandler.removeCallbacks(retryBind);
     }
 
-    private void close() {
+    private synchronized void close() {
         closed = true;
         cancelRetry();
-        connected = false;
+        unlinkDeath(connection.current());
         unbindQuietly();
         HostObservationRegistry.setServiceReady(false);
     }
 
     private void unbindQuietly() {
-        if (!binding) {
-            return;
-        }
-        binding = false;
-        try {
-            context.unbindService(this);
-        } catch (Throwable ignored) {
-            // Android may already have torn down the connection.
-        }
+        if (!connection.takeBinding()) return;
+        try { context.unbindService(this); } catch (Throwable ignored) {}
     }
 
     private static void log(String message) {

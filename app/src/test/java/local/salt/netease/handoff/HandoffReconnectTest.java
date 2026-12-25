@@ -3,6 +3,7 @@ package local.salt.netease.handoff;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertSame;
 import static org.junit.Assert.assertTrue;
 
 import android.content.ComponentName;
@@ -90,7 +91,7 @@ public class HandoffReconnectTest {
     }
 
     @Test
-    public void hostConnectorRegistersAgainAfterModuleServiceRestart() {
+    public void hostConnectorRegistersAgainAfterModuleServiceRestart() throws Exception {
         TestContext context = new TestContext(true, false, true);
         HostBridgeConnector.connect(context);
         FakeHandoffService beforeRestart = new FakeHandoffService();
@@ -98,15 +99,53 @@ public class HandoffReconnectTest {
         connection.onServiceConnected(component(context), beforeRestart);
         assertNotNull(beforeRestart.registeredHost);
 
-        // This is the E4 transition: service death, an immediate rejected rebind, then module restart.
+        // Android owns the initial binding while the service process is restarting.
         connection.onServiceDisconnected(component(context));
-        assertEquals(2, context.bindAttempts);
         Shadows.shadowOf(Looper.getMainLooper()).runToEndOfTasks();
-        assertEquals(3, context.bindAttempts);
+        assertEquals(1, context.bindAttempts);
+        assertEquals(0, context.unbindAttempts);
 
         FakeHandoffService afterRestart = new FakeHandoffService();
         connection.onServiceConnected(component(context), afterRestart);
         assertNotNull(afterRestart.registeredHost);
+        IHostCommand registered = afterRestart.registeredHost;
+        connection.onServiceConnected(component(context), afterRestart); // duplicate callback
+        assertSame(registered, afterRestart.registeredHost);
+        assertEquals(1, afterRestart.registrationCount);
+        beforeRestart.registeredHost.close(); // old command is bound to its own retired adapter
+
+        // Permanent invalidation: release the old binding once and use bounded retry.
+        connection.onBindingDied(component(context));
+        // The first delayed attempt is deliberately rejected by TestContext; the second
+        // delayed task is posted from the first. Advance both documented backoff intervals.
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(
+                ReconnectBackoff.INITIAL_DELAY_MS, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals(2, context.bindAttempts);
+        Shadows.shadowOf(Looper.getMainLooper()).idleFor(
+                ReconnectBackoff.INITIAL_DELAY_MS * 2, java.util.concurrent.TimeUnit.MILLISECONDS);
+        assertEquals(3, context.bindAttempts);
+        assertEquals(1, context.unbindAttempts);
+        FakeHandoffService replacement = new FakeHandoffService();
+        connection.onServiceConnected(component(context), replacement);
+        assertNotNull(replacement.registeredHost);
+    }
+
+    @Test
+    public void remoteTemporaryDisconnectDoesNotBindAgainOrReplayAcceptedQueue() throws Exception {
+        TestContext context = new TestContext(true);
+        RemoteHostAdapter adapter = new RemoteHostAdapter(context);
+        adapters.add(adapter);
+        FakeHandoffService initial = new FakeHandoffService();
+        adapter.onServiceConnected(component(context), initial);
+        adapter.submit(snapshot(), receipt -> {});
+        assertNotNull(initial.submittedManifest);
+        adapter.onServiceDisconnected(component(context));
+        Shadows.shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+        assertEquals(1, context.bindAttempts);
+        FakeHandoffService replacement = new FakeHandoffService();
+        adapter.onServiceConnected(component(context), replacement);
+        assertNull(replacement.submittedManifest);
+        assertEquals(0, context.unbindAttempts);
     }
 
     private static ComponentName component(Context context) {
@@ -125,6 +164,7 @@ public class HandoffReconnectTest {
         private final List<Boolean> bindResults;
         private final List<ServiceConnection> connections = new ArrayList<>();
         private int bindAttempts;
+        private int unbindAttempts;
 
         TestContext(Boolean... bindResults) {
             super(RuntimeEnvironment.getApplication());
@@ -146,6 +186,7 @@ public class HandoffReconnectTest {
 
         @Override
         public void unbindService(ServiceConnection connection) {
+            unbindAttempts++;
             // The test drives connection callbacks explicitly, as Android does across processes.
         }
     }
@@ -154,9 +195,11 @@ public class HandoffReconnectTest {
         private IHostCommand registeredHost;
         private String submittedManifest;
         private int rejectWithoutHost;
+        private int registrationCount;
 
         @Override
         public void registerHost(IHostCommand command) {
+            registrationCount++;
             registeredHost = command;
         }
 

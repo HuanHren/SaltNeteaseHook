@@ -4,6 +4,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Bundle
 import android.os.Looper
+import local.salt.netease.diagnostics.PlaybackDiagnostics
+import android.util.Log
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ThreadPoolExecutor
+import java.util.concurrent.RejectedExecutionException
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import local.salt.netease.ncmapi.NeteaseClient
@@ -20,6 +27,14 @@ import javax.net.ssl.HttpsURLConnection
 object HostMetadataBridge {
     const val METHOD = "bridgeMetadataV1"
     const val MAX_ART_BYTES = 192 * 1024
+    const val MAX_ART_SOURCE_BYTES = 8 * 1024 * 1024
+    // Applies to the entire Binder/host decoder wait, including sparse detail resolution.
+    const val MAX_ART_WAIT_MS = 2200L
+    private val artworkExecutor = ThreadPoolExecutor(
+        2, 2, 15L, TimeUnit.SECONDS, ArrayBlockingQueue(1),
+        { task -> Thread(task, "SaltBridgeArtwork").apply { isDaemon = true } },
+        ThreadPoolExecutor.AbortPolicy(),
+    ).apply { allowCoreThreadTimeOut(true) }
     private var client: NeteaseClient? = null
     private var active: Active? = null
 
@@ -29,17 +44,19 @@ object HostMetadataBridge {
         val cache = mutableMapOf<String, ByteArray>()
         val loading = mutableSetOf<String>()
         val retryAfter = mutableMapOf<String, Long>()
+        var artworkFlight: CompletableFuture<ByteArray?>? = null
     }
 
     @JvmStatic @Synchronized fun initialize(value: NeteaseClient) {
         client = value
-        active = null
+        clear()
     }
 
     @JvmStatic @Synchronized fun stage(snapshot: QueueSnapshot) {
         val account = client?.session?.state?.value
         if (active?.snapshot?.requestId == snapshot.requestId &&
             active?.snapshot?.queueId == snapshot.queueId && active?.account == account) return
+        active?.artworkFlight?.complete(null)
         active = if (account != null && snapshot.sessionEpoch == account.generation &&
             account.loggedIn == (account.accountId != null)) Active(snapshot, account) else null
     }
@@ -53,17 +70,26 @@ object HostMetadataBridge {
             state.cache.clear()
             state.loading.clear()
             state.retryAfter.clear()
+            state.artworkFlight?.complete(null)
+            state.artworkFlight = null
         }
     }
 
-    @JvmStatic @Synchronized fun clear() { active = null }
-
-    @JvmStatic @Synchronized fun clearRequest(requestId: String) {
-        if (active?.snapshot?.requestId == requestId) active = null
+    @JvmStatic @Synchronized fun clear() {
+        active?.artworkFlight?.complete(null)
+        active = null
     }
 
-    @JvmStatic fun read(extras: Bundle?): Bundle? {
+    @JvmStatic @Synchronized fun clearRequest(requestId: String) {
+        if (active?.snapshot?.requestId == requestId) clear()
+    }
+
+    @JvmStatic fun read(extras: Bundle?): Bundle? = read(extras, ::fetchArtwork)
+
+    /** Provider path with injectable artwork transport for offline fixture verification. */
+    internal fun read(extras: Bundle?, artworkTransport: (URI) -> ArtworkResult): Bundle? {
         if (Looper.myLooper() == Looper.getMainLooper() || extras == null) return null
+        val startedNanos = System.nanoTime()
         val kind = extras.getString("kind") ?: return null
         if (kind != "art" && kind != "lyric") return null
         val id = extras.getString("entryId") ?: return null
@@ -71,41 +97,146 @@ object HostMetadataBridge {
         val requestId = extras.getString("requestId") ?: return null
         val queueId = extras.getString("queueId") ?: return null
         val epoch = extras.getLong("epoch", -1)
+        // Fixed reason tags only. Keep the authorization checks unchanged, including
+        // exact request, queue, account generation, current entry and audio URI.
+        fun artOutcome(reason: String) {
+            if (kind == "art") recordArtworkOutcome(reason, startedNanos)
+        }
         val state: Active
         val api: NeteaseClient
         val song: local.salt.netease.model.Song
         val revision: Long
+        var artworkFlight: CompletableFuture<ByteArray?>? = null
+        var artworkOwner = false
         synchronized(this) {
-            state = active ?: return null
-            api = client ?: return null
-            val entry = state.snapshot.findEntry(id) ?: return null
-            if (!authorized(state.account, api.session.state.value,
+            state = active ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
+            api = client ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
+            val currentSession = api.session.state.value
+            val entry = state.snapshot.findEntry(id) ?: run {
+                artOutcome("SESSION_OR_REQUEST_MISMATCH")
+                return null
+            }
+            if (!authorized(state.account, currentSession,
                     MetadataAccessKey(state.snapshot.requestId, state.snapshot.queueId, state.snapshot.sessionEpoch,
                         state.currentEntry, entry.audioUri),
-                    MetadataAccessKey(requestId, queueId, epoch, id, uri))) return null
+                    MetadataAccessKey(requestId, queueId, epoch, id, uri))) {
+                // Only call this a current-entry race if all other authorization fields
+                // would have matched had this exact entry been current.
+                val sameAuthorizedRequest = authorized(state.account, currentSession,
+                    MetadataAccessKey(state.snapshot.requestId, state.snapshot.queueId, state.snapshot.sessionEpoch,
+                        id, entry.audioUri),
+                    MetadataAccessKey(requestId, queueId, epoch, id, uri))
+                artOutcome(if (sameAuthorizedRequest && state.currentEntry != id)
+                    "ENTRY_NOT_CURRENT" else "SESSION_OR_REQUEST_MISMATCH")
+                return null
+            }
             song = entry.song
             revision = state.entryRevision
-            state.cache[kind]?.let { return Bundle().apply { putByteArray("bytes", it.copyOf()) } }
-            if (kind in state.loading || System.nanoTime() < (state.retryAfter[kind] ?: Long.MIN_VALUE)) return null
-            state.loading.add(kind)
+            state.cache[kind]?.let {
+                artOutcome("CACHE_HIT")
+                return Bundle().apply { putByteArray("bytes", it.copyOf()) }
+            }
+            if (System.nanoTime() < (state.retryAfter[kind] ?: Long.MIN_VALUE)) {
+                artOutcome("COOLDOWN")
+                return null
+            }
+            if (kind == "art") {
+                artworkFlight = state.artworkFlight
+                if (artworkFlight == null) {
+                    artworkFlight = CompletableFuture()
+                    state.artworkFlight = artworkFlight
+                    artworkOwner = true
+                }
+            } else {
+                if (kind in state.loading) return null
+                state.loading.add(kind)
+            }
+        }
+        fun stillCurrent(): Boolean = synchronized(this) {
+            active === state && state.currentEntry == id && state.entryRevision == revision &&
+                api.session.state.value == state.account
+        }
+        if (kind == "art") {
+            val flight = artworkFlight ?: return null
+            if (artworkOwner) {
+                // Completion may outlive this one UI request; keep the cache warm only for
+                // the same active entry revision. The decoder/Binder never waits indefinitely.
+                fun completeArtwork(bytes: ByteArray?, cooldownNanos: Long = 20_000_000_000L) {
+                    var deliver: ByteArray? = null
+                    synchronized(this) {
+                        if (stillCurrent() && state.artworkFlight === flight) {
+                            state.artworkFlight = null
+                            if (bytes == null) {
+                                state.retryAfter[kind] = System.nanoTime() + cooldownNanos
+                            } else {
+                                state.cache[kind] = bytes
+                                deliver = bytes
+                            }
+                        }
+                    }
+                    // A result after the owner's bounded wait can warm the currently
+                    // authorized cache but does not establish native image rendering.
+                    if (deliver != null && System.nanoTime() - startedNanos >=
+                        TimeUnit.MILLISECONDS.toNanos(MAX_ART_WAIT_MS)) {
+                        artOutcome("LATE_READY")
+                    } else if (bytes != null && deliver == null) {
+                        artOutcome("STALE")
+                    }
+                    flight.complete(deliver)
+                }
+                try {
+                    artworkExecutor.execute {
+                        var bytes: ByteArray? = null
+                        try {
+                            if (stillCurrent()) {
+                                val result = runBlocking {
+                                    resolveAuthorizedArtwork(song.picUrl, ::stillCurrent,
+                                        detail = { withTimeout(1500L) {
+                                            api.songs.artworkForSession(song.id, state.account)
+                                        } },
+                                        fetch = artworkTransport,
+                                    )
+                                }
+                                recordArtworkOutcome(result.outcome.name, startedNanos)
+                                bytes = result.bytes
+                            }
+                        } catch (_: Throwable) {
+                            recordArtworkOutcome("IO_FAILURE", startedNanos)
+                        } finally {
+                            completeArtwork(bytes)
+                        }
+                    }
+                } catch (error: Throwable) {
+                    recordArtworkOutcome(if (error is RejectedExecutionException) "WORKER_BUSY" else "IO_FAILURE", startedNanos)
+                    completeArtwork(null, cooldownNanos = 1_000_000_000L)
+                }
+            }
+            val shared = try {
+                val remainingNanos = TimeUnit.MILLISECONDS.toNanos(MAX_ART_WAIT_MS) -
+                    (System.nanoTime() - startedNanos)
+                flight.get(maxOf(0L, remainingNanos), TimeUnit.NANOSECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                recordArtworkOutcome("WAIT_TIMEOUT", startedNanos)
+                null
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                null
+            } catch (_: Exception) { null }
+            return shared?.takeIf { stillCurrent() }?.let {
+                Bundle().apply { putByteArray("bytes", it.copyOf()) }
+            }
         }
         val bytes = try {
-            when (kind) {
-                "art" -> fetchArtwork(song.picUrl)
-                "lyric" -> runBlocking {
-                    withTimeout(6500L) {
-                        val lyric = api.lyric.getForSession(song.id, state.account)
-                        if (lyric.songId != song.id) null
-                        else HostLyricZip.build(song.id, id, lyric.original, lyric.translated, lyric.romanized)
-                    }
+            runBlocking {
+                withTimeout(6500L) {
+                    val lyric = api.lyric.getForSession(song.id, state.account)
+                    if (lyric.songId != song.id) null
+                    else HostLyricZip.build(song.id, id, lyric.original, lyric.translated, lyric.romanized)
                 }
-                else -> null
             }
-        } catch (_: Exception) {
-            null
-        }
+        } catch (_: Exception) { null }
         synchronized(this) {
-            if (active !== state || state.currentEntry != id || state.entryRevision != revision || api.session.state.value != state.account) return null
+            if (!stillCurrent()) return null
             state.loading.remove(kind)
             if (bytes == null) {
                 state.retryAfter[kind] = System.nanoTime() + 20_000_000_000L
@@ -117,49 +248,78 @@ object HostMetadataBridge {
     }
 
     /** Explicit service-provided artwork only; no arbitrary URL, redirects, cookies or media audio. */
-    private fun fetchArtwork(raw: String?): ByteArray? {
-        if (raw.isNullOrBlank() || raw.length > 8192) return null
-        val uri = normalizedArtworkUri(raw) ?: return null
-        val connection = uri.toURL().openConnection() as? HttpsURLConnection ?: return null
+    private fun fetchArtwork(uri: URI): ArtworkResult {
+        if (!allowedArtworkUri(uri)) return ArtworkResult.failed(ArtworkOutcome.UNAPPROVED_URI)
+        val connection = try { uri.toURL().openConnection() as? HttpsURLConnection }
+            catch (_: Exception) { null }
+            ?: return ArtworkResult.failed(ArtworkOutcome.IO_FAILURE)
         connection.instanceFollowRedirects = false
-        connection.connectTimeout = 3500
-        connection.readTimeout = 3500
+        connection.connectTimeout = 1500
+        connection.readTimeout = 1500
         connection.useCaches = false
         connection.setRequestProperty("Accept", "image/*")
+        val deadline = System.nanoTime() + 4_000_000_000L
         try {
-            if (connection.responseCode != 200 || connection.contentType?.startsWith("image/") != true) return null
-            if (connection.contentLengthLong > 2L * 1024 * 1024) return null
-            val deadline = System.nanoTime() + 5_000_000_000L
+            val status = connection.responseCode
+            if (status == 401 || status == 403 || status == 429)
+                return ArtworkResult.failed(ArtworkOutcome.ACCESS_DENIED)
+            if (status != 200) return ArtworkResult.failed(ArtworkOutcome.HTTP_FAILURE)
+            if (connection.contentType?.startsWith("image/", ignoreCase = true) != true)
+                return ArtworkResult.failed(ArtworkOutcome.BAD_MIME)
+            if (connection.contentLengthLong > MAX_ART_SOURCE_BYTES)
+                return ArtworkResult.failed(ArtworkOutcome.SOURCE_LIMIT)
             val inputBytes = connection.inputStream.use { input ->
                 val stream = ByteArrayOutputStream()
                 val buffer = ByteArray(8192)
                 while (true) {
-                    if (System.nanoTime() > deadline) return null
+                    if (System.nanoTime() > deadline)
+                        return ArtworkResult.failed(ArtworkOutcome.IO_FAILURE)
                     val count = input.read(buffer)
                     if (count < 0) break
-                    if (stream.size() + count > 2 * 1024 * 1024) return null
+                    if (stream.size() + count > MAX_ART_SOURCE_BYTES)
+                        return ArtworkResult.failed(ArtworkOutcome.SOURCE_LIMIT)
                     stream.write(buffer, 0, count)
                 }
                 stream.toByteArray()
             }
-            return encodeArtworkForHost(inputBytes)
+            if (System.nanoTime() > deadline) return ArtworkResult.failed(ArtworkOutcome.IO_FAILURE)
+            return encodeArtworkResult(inputBytes, deadline)
+        } catch (_: Exception) {
+            return ArtworkResult.failed(ArtworkOutcome.IO_FAILURE)
         } finally { connection.disconnect() }
     }
 
-    internal fun encodeArtworkForHost(inputBytes: ByteArray): ByteArray? {
-            if (inputBytes.isEmpty() || inputBytes.size > 2 * 1024 * 1024) return null
-            val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-            BitmapFactory.decodeByteArray(inputBytes, 0, inputBytes.size, options)
-            if (options.outWidth !in 1..8192 || options.outHeight !in 1..8192) return null
-            var sample = 1
-            while (maxOf(options.outWidth, options.outHeight) / sample > 768) sample *= 2
-            val bitmap = BitmapFactory.decodeByteArray(inputBytes, 0, inputBytes.size,
-                BitmapFactory.Options().apply { inSampleSize = sample }) ?: return null
-            try {
-                val output = ByteArrayOutputStream()
-                if (!bitmap.compress(Bitmap.CompressFormat.JPEG, 80, output)) return null
-                return output.toByteArray().takeIf { it.size in 1..MAX_ART_BYTES }
-            } finally { bitmap.recycle() }
+    internal fun encodeArtworkForHost(inputBytes: ByteArray): ByteArray? = encodeArtworkResult(inputBytes).bytes
+
+    private fun encodeArtworkResult(inputBytes: ByteArray, deadline: Long = Long.MAX_VALUE): ArtworkResult {
+        if (inputBytes.isEmpty() || inputBytes.size > MAX_ART_SOURCE_BYTES)
+            return ArtworkResult.failed(ArtworkOutcome.SOURCE_LIMIT)
+        val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(inputBytes, 0, inputBytes.size, options)
+        if (options.outWidth !in 1..8192 || options.outHeight !in 1..8192)
+            return ArtworkResult.failed(ArtworkOutcome.DECODE_FAILED)
+        var sample = 1
+        while ((maxOf(options.outWidth, options.outHeight) + sample - 1) / sample > 768) sample *= 2
+        val bitmap = BitmapFactory.decodeByteArray(inputBytes, 0, inputBytes.size,
+            BitmapFactory.Options().apply { inSampleSize = sample })
+            ?: return ArtworkResult.failed(ArtworkOutcome.DECODE_FAILED)
+        try {
+            val maxEdge = maxOf(bitmap.width, bitmap.height)
+            val payload = fitArtworkPayload(minOf(768, maxEdge), MAX_ART_BYTES) { edge, quality ->
+                if (System.nanoTime() > deadline) return@fitArtworkPayload null
+                val scaled = if (edge < maxEdge) {
+                    val ratio = edge.toDouble() / maxEdge
+                    Bitmap.createScaledBitmap(bitmap, maxOf(1, (bitmap.width * ratio).toInt()),
+                        maxOf(1, (bitmap.height * ratio).toInt()), true)
+                } else bitmap
+                try {
+                    val output = ByteArrayOutputStream()
+                    if (scaled.compress(Bitmap.CompressFormat.JPEG, quality, output)) output.toByteArray() else null
+                } finally { if (scaled !== bitmap) scaled.recycle() }
+            }
+            return if (payload != null) ArtworkResult(payload, ArtworkOutcome.READY)
+                else ArtworkResult.failed(ArtworkOutcome.PAYLOAD_LIMIT)
+        } finally { bitmap.recycle() }
     }
 
     internal fun normalizedArtworkUri(raw: String): URI? {
@@ -189,3 +349,15 @@ internal fun authorized(expectedSession: SessionInfo, currentSession: SessionInf
     expectedSession == currentSession && expected.epoch == expectedSession.generation &&
         expectedSession.loggedIn == (expectedSession.accountId != null) && expected == received &&
         expected.audioUri.startsWith("content://local.salt.netease.audio/audio/")
+
+private fun recordArtworkOutcome(outcome: String, startedNanos: Long) {
+    Log.i("SaltNeteaseMetadata", "artwork outcome=$outcome")
+    PlaybackDiagnostics.record(null, null, PlaybackDiagnostics.Stage.ARTWORK_DELIVERY,
+        when (outcome) {
+            "READY", "CACHE_HIT", "LATE_READY" -> PlaybackDiagnostics.Outcome.SUCCESS
+            "COOLDOWN", "ENTRY_NOT_CURRENT", "SESSION_OR_REQUEST_MISMATCH", "NO_ACTIVE_QUEUE", "STALE" ->
+                PlaybackDiagnostics.Outcome.SKIPPED
+            else -> PlaybackDiagnostics.Outcome.FAILED
+        },
+        maxOf(0L, (System.nanoTime() - startedNanos) / 1_000_000L), "artwork=$outcome", null)
+}

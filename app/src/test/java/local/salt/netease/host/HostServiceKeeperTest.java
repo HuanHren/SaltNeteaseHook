@@ -56,12 +56,19 @@ public class HostServiceKeeperTest {
         connection.onServiceDisconnected(service);
         assertFalse(HostObservationRegistry.isServiceReady());
         Shadows.shadowOf(Looper.getMainLooper()).runToEndOfTasks();
-        assertEquals(2, context.bindAttempts);
+        assertEquals(1, context.bindAttempts);
+        assertEquals(0, context.unbindAttempts);
+        connection.onServiceConnected(service, new Binder());
+        assertTrue(HostObservationRegistry.isServiceReady());
 
+        connection.onBindingDied(service);
+        Shadows.shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+        assertEquals(2, context.bindAttempts);
+        assertEquals(1, context.unbindAttempts);
         context.connections.get(1).onServiceConnected(service, new Binder());
         assertTrue(HostObservationRegistry.isServiceReady());
         HostServiceKeeper.disconnect();
-        assertEquals(1, context.unbindAttempts);
+        assertEquals(2, context.unbindAttempts);
         assertFalse(HostObservationRegistry.isServiceReady());
     }
 

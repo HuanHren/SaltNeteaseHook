@@ -10,12 +10,14 @@ import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.setMain
 import local.salt.netease.ui.data.FakeBridgeRepository
+import local.salt.netease.ui.data.DiscoveryErrorFixture
 import local.salt.netease.ui.model.PlaylistUi
 import local.salt.netease.ui.model.RoamResult
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -42,6 +44,56 @@ class DiscoverViewModelTest {
         advanceUntilIdle()
         assertEquals(1, viewModel.state.value.recommended.size)
         assertNotNull(viewModel.state.value.dailyError)
+    }
+
+    @Test
+    fun dailyList404IsOnlyShownOnDailyScreen() = runTest {
+        val repository = FakeBridgeRepository()
+        repository.dailyError = DiscoveryErrorFixture.notFound(false)
+        val vm = DiscoverViewModel(repository)
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals("服务接口暂不可用（404）", vm.state.value.dailyError)
+        assertNull(vm.state.value.recommendationError)
+    }
+
+    @Test
+    fun homepageListErrorsIdentifyEachFailedSectionAndPreserveSuccessfulContent() = runTest {
+        val repository = FakeBridgeRepository()
+        val recommended = PlaylistUi(1, "Recommended", null, 3, "N", false, false)
+        val hot = recommended.copy(id = 2)
+        val ranking = recommended.copy(id = 3)
+        repository.recommendedResult = listOf(recommended)
+        repository.hotResult = listOf(hot)
+        repository.rankingsResult = listOf(ranking)
+        val vm = DiscoverViewModel(repository)
+        vm.refresh()
+        advanceUntilIdle()
+
+        repository.recommendedError = DiscoveryErrorFixture.notFound(true)
+        repository.hotError = DiscoveryErrorFixture.notFound(false)
+        repository.rankingsResult = listOf(ranking.copy(id = 4))
+        vm.refresh()
+        advanceUntilIdle()
+        val state = vm.state.value
+        assertEquals("推荐歌单：服务接口暂不可用（404）\n热门歌单：服务接口暂不可用（404）", state.recommendationError)
+        assertEquals(listOf(recommended), state.recommended)
+        assertEquals(listOf(hot), state.hot)
+        assertEquals(listOf(ranking.copy(id = 4)), state.rankings)
+        assertNull(state.dailyError)
+
+        repository.recommendedError = null
+        repository.hotError = null
+        repository.rankingsError = DiscoveryErrorFixture.notFound(false)
+        vm.refresh()
+        advanceUntilIdle()
+        assertEquals("排行榜：服务接口暂不可用（404）", vm.state.value.recommendationError)
+
+        repository.rankingsError = null
+        vm.refresh()
+        advanceUntilIdle()
+        assertNull(vm.state.value.recommendationError)
+        assertEquals(listOf(ranking.copy(id = 4)), vm.state.value.rankings)
     }
 
     @Test

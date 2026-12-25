@@ -1,6 +1,7 @@
 package local.salt.netease.ui
 
 import android.os.Bundle
+import android.os.Build
 import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -23,6 +24,9 @@ class BridgeActivity : ComponentActivity() {
             "initial destination=$initialDestination detail=${intent.getStringExtra("detail")} " +
                 "query=${intent.getStringExtra("query")} sheet=${intent.getStringExtra("sheet")}",
         )
+        val guidePreferences = getSharedPreferences("background_playback_guide", MODE_PRIVATE)
+        val offerGuide = BackgroundGuidePolicy.shouldOffer(Build.MANUFACTURER,
+            guidePreferences.getBoolean("seen", false))
         setContent {
             BridgeApp(
                 repository = NcmBridgeRepository.get(this),
@@ -31,6 +35,10 @@ class BridgeActivity : ComponentActivity() {
                 initialId = intent.getLongExtra("id", -1L),
                 initialQuery = intent.getStringExtra("query").orEmpty(),
                 initialSheet = intent.getStringExtra("sheet"),
+                offerBackgroundGuide = offerGuide,
+                onBackgroundGuideDismissed = {
+                    guidePreferences.edit().putBoolean("seen", true).apply()
+                },
             )
         }
     }

@@ -11,6 +11,7 @@ import local.salt.netease.handoff.RemoteHostAdapter
 import local.salt.netease.metadata.HostMetadataBridge
 import local.salt.netease.audio.AudioProviderRuntime
 import local.salt.netease.audio.AudioRequest
+import local.salt.netease.audio.AudioSessionIdentity
 import local.salt.netease.model.Song
 import local.salt.netease.ncmapi.NeteaseClient
 import local.salt.netease.ncmapi.session.SessionInfo
@@ -44,8 +45,7 @@ class HandoffController private constructor(context: Context, private val client
     private val mutableState = MutableStateFlow(HandoffUiState())
     val state: StateFlow<HandoffUiState> = mutableState.asStateFlow()
     private val recordTracker = PlaybackRecordTracker()
-    @Volatile private var observedGeneration: Long? = null
-    @Volatile private var observedAccount: Long? = null
+    @Volatile private var observedSession: SessionInfo? = null
     @Volatile private var playbackReporting = preferences.getBoolean("record_playback", false)
     private val reportingScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val coordinator = QueueCoordinator(
@@ -56,24 +56,17 @@ class HandoffController private constructor(context: Context, private val client
         { client.session.state.value.generation },
         { receipt, snapshot -> publish(receipt, snapshot) },
     )
-    private val lazyContentResolver = object : QueueAudioResolver {
-        override fun resolve(song: Song): QueueAudioResolver.Result = resolveContentAudio(song)
-
-        override fun isLazy(): Boolean = true
-    }
-
     @Volatile private var currentCallback: ((PlaybackReceipt, QueueSnapshot?) -> Unit)? = null
 
     init {
         HostMetadataBridge.initialize(client)
         reportingScope.launch {
             client.session.state.collect { info ->
-                val previousGeneration = observedGeneration
-                if (previousGeneration != null && previousGeneration != info.generation) {
-                    onAccountChanged(observedAccount)
+                val previous = observedSession
+                observedSession = info
+                if (previous != null && previous != info) {
+                    resetForPreviousSession(previous)
                 }
-                observedGeneration = info.generation
-                observedAccount = info.accountId
             }
         }
         currentCallback = { receipt, snapshot ->
@@ -89,6 +82,15 @@ class HandoffController private constructor(context: Context, private val client
     }
 
     fun onAccountChanged(previousAccountId: Long?) {
+        // Explicit logout may race the session observer; never invalidate a newer
+        // generation merely because it has the same numeric account.
+        val previous = observedSession?.takeIf {
+            it.accountId == previousAccountId && it != client.session.state.value
+        }
+        resetForPreviousSession(previous)
+    }
+
+    private fun resetForPreviousSession(previous: SessionInfo?) {
         HostMetadataBridge.clear()
         coordinator.reset()
         adapter.pause()
@@ -96,7 +98,10 @@ class HandoffController private constructor(context: Context, private val client
         recordTracker.drainReports()
         playbackReporting = false
         preferences.edit { putBoolean("record_playback", false) }
-        previousAccountId?.let { audioRuntime.invalidateAccount(it.toString()) }
+        previous?.let { old ->
+            runCatching { AudioSessionIdentity.key(old) }.getOrNull()
+                ?.let { audioRuntime.invalidateAuthorization(it) }
+        }
         mutableState.value = HandoffUiState()
     }
 
@@ -127,7 +132,14 @@ class HandoffController private constructor(context: Context, private val client
                 pinned.generation,
                 quality.name,
             )
-            coordinator.submit(request, lazyContentResolver)
+            val accountKey = AudioSessionIdentity.key(pinned)
+            // This resolver closes over the exact generation approved for this request,
+            // rather than reading the newest session after the coordinator suspends.
+            val contentResolver = object : QueueAudioResolver {
+                override fun resolve(song: Song): QueueAudioResolver.Result = resolveContentAudio(song, accountKey)
+                override fun isLazy(): Boolean = true
+            }
+            coordinator.submit(request, contentResolver)
         }
     }
 
@@ -143,7 +155,8 @@ class HandoffController private constructor(context: Context, private val client
     fun setQueueMode(mode: Int) = adapter.setQueueMode(mode)
 
     private fun resolveAudio(song: Song): QueueAudioResolver.Result {
-        val source = runBlocking { client.audio.urlWithFallback(song.id, quality) }
+        val expected = client.session.state.value
+        val source = runBlocking { client.audio.urlWithFallback(song.id, quality, expected) }
         val uri = source.url ?: return QueueAudioResolver.Result.unavailable()
         return QueueAudioResolver.Result.available(
             uri,
@@ -158,11 +171,10 @@ class HandoffController private constructor(context: Context, private val client
         )
     }
 
-    private fun resolveContentAudio(song: Song): QueueAudioResolver.Result {
-        val account = client.session.state.value.accountId?.toString() ?: "anonymous"
+    private fun resolveContentAudio(song: Song, accountKey: String): QueueAudioResolver.Result {
         val level = local.salt.netease.audio.AudioSourceInfo.Level.fromApiValue(quality.wireValue)
         val uri = audioRuntime.resolveContentUri(
-            AudioRequest(account, song.id, level, -1L),
+            AudioRequest(accountKey, song.id, level, -1L),
             local.salt.netease.audio.CancellationToken.NONE,
         )
         return QueueAudioResolver.Result.available(uri.toString(), 0L, null)
@@ -175,7 +187,8 @@ class HandoffController private constructor(context: Context, private val client
                 local.salt.netease.playback.PlaybackState.PLAYBACK_CONFIRMED,
                 local.salt.netease.playback.PlaybackState.PLAYING,
                 local.salt.netease.playback.PlaybackState.PAUSED,
-                local.salt.netease.playback.PlaybackState.BUFFERING ->
+                local.salt.netease.playback.PlaybackState.BUFFERING,
+                local.salt.netease.playback.PlaybackState.OUTPUT_UNCONFIRMED ->
                     HostMetadataBridge.advance(snapshot.requestId, snapshot.queueId, receipt.entryId)
                 local.salt.netease.playback.PlaybackState.CANCELLED,
                 local.salt.netease.playback.PlaybackState.FAILED,

@@ -29,7 +29,7 @@ class PlaybackRecordTracker(
         }
         when (receipt.state) {
             PlaybackState.PLAYING -> startOrResume(receipt, snapshot)
-            PlaybackState.PAUSED, PlaybackState.BUFFERING -> closeCurrent(completed = false)
+            PlaybackState.PAUSED, PlaybackState.BUFFERING, PlaybackState.OUTPUT_UNCONFIRMED -> closeCurrent(completed = false)
             PlaybackState.COMPLETED -> closeCurrent(completed = true)
             PlaybackState.FAILED, PlaybackState.CANCELLED -> {
                 closeCurrent(completed = false)

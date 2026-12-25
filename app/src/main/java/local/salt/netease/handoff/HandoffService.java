@@ -24,7 +24,7 @@ public final class HandoffService extends Service {
         private IHostCommand host;
         private String activeManifest;
         private final Set<Uri> audioGrants = new HashSet<>();
-        private final IBinder.DeathRecipient hostDeathRecipient = this::onHostDeath;
+        private IBinder.DeathRecipient hostDeathRecipient;
 
         @Override
         public synchronized void registerHost(IHostCommand command) throws RemoteException {
@@ -32,20 +32,22 @@ public final class HandoffService extends Service {
             if (command == null) {
                 throw new IllegalArgumentException("Host command is required");
             }
-            if (host != null && host.asBinder() != command.asBinder()) {
-                try {
-                    host.asBinder().unlinkToDeath(hostDeathRecipient, 0);
-                    host.close();
-                } catch (Exception ignored) {
-                    // Replacing a dead host is still allowed.
-                }
-            }
+            final IBinder incomingBinder = command.asBinder();
+            if (host != null && host.asBinder() == incomingBinder) return;
+            final IBinder.DeathRecipient incomingDeath = () -> onHostDeath(incomingBinder);
+            // Validate the replacement before altering the previous registration.
+            incomingBinder.linkToDeath(incomingDeath, 0);
+            IHostCommand previous = host;
+            IBinder.DeathRecipient previousDeath = hostDeathRecipient;
             host = command;
-            try {
-                command.asBinder().linkToDeath(hostDeathRecipient, 0);
-            } catch (RemoteException error) {
-                host = null;
-                throw error;
+            hostDeathRecipient = incomingDeath;
+            if (previous != null) {
+                try {
+                    if (previousDeath != null) previous.asBinder().unlinkToDeath(previousDeath, 0);
+                } catch (Exception ignored) {}
+                try {
+                    previous.close(); // The command owns its original adapter, not the new one.
+                } catch (Exception ignored) {}
             }
             Log.i(TAG, "Host command registered");
         }
@@ -54,7 +56,7 @@ public final class HandoffService extends Service {
         public synchronized void unregisterHost(IHostCommand command) throws RemoteException {
             requireHost();
             if (command != null && host != null && host.asBinder() == command.asBinder()) {
-                host.asBinder().unlinkToDeath(hostDeathRecipient, 0);
+                unlinkHostDeath();
                 host = null;
                 releaseActive();
             }
@@ -184,15 +186,24 @@ public final class HandoffService extends Service {
             } finally {
                 releaseActive();
                 if (host != null) {
-                    host.asBinder().unlinkToDeath(hostDeathRecipient, 0);
+                    unlinkHostDeath();
                     host = null;
                 }
             }
         }
 
-        private void onHostDeath() {
+        private void unlinkHostDeath() {
+            if (host != null && hostDeathRecipient != null) {
+                try { host.asBinder().unlinkToDeath(hostDeathRecipient, 0); } catch (Exception ignored) {}
+            }
+            hostDeathRecipient = null;
+        }
+
+        private void onHostDeath(IBinder expected) {
             synchronized (this) {
+                if (host == null || host.asBinder() != expected) return;
                 host = null;
+                hostDeathRecipient = null;
                 Log.w(TAG, "Host command died; active grants released");
                 releaseActive();
             }

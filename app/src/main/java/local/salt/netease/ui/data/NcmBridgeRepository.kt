@@ -2,8 +2,6 @@ package local.salt.netease.ui.data
 
 import android.content.Context
 import android.content.Intent
-import android.content.pm.ApplicationInfo
-import android.util.Log
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -16,7 +14,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import local.salt.netease.ncmapi.NeteaseClient
 import local.salt.netease.ncmapi.session.SessionInfo
-import local.salt.netease.ncmapi.transport.NcmLogger
 import local.salt.netease.ncmapi.model.Album
 import local.salt.netease.ncmapi.model.Artist
 import local.salt.netease.ncmapi.model.AudioLevel
@@ -416,16 +413,28 @@ class NcmBridgeRepository private constructor(
     }
 
     override suspend fun refreshAccount(): AccountUi? = try {
-        client.account.profile().toUi().also { mutableAccount.value = it }
+        client.account.refreshProfile().toUi().also { mutableAccount.value = it }
     } catch (error: Exception) {
-        if (error is NcmException && error.kind == NcmException.Kind.AUTHENTICATION) {
+        if (error is NcmException && error.kind == NcmException.Kind.AUTHENTICATION &&
+            !client.session.state.value.loggedIn) {
+            val previous = mutableAccount.value?.userId
             mutableAccount.value = null
-            handoffController.onAccountChanged(null)
+            handoffController.onAccountChanged(previous)
         }
         throw error
     }
 
-    override suspend fun renewAccount(): AccountUi? = client.account.refreshSession().toUi().also { mutableAccount.value = it }
+    override suspend fun renewAccount(): AccountUi? = try {
+        client.account.refreshSession().toUi().also { mutableAccount.value = it }
+    } catch (error: Exception) {
+        if (error is NcmException && error.kind == NcmException.Kind.AUTHENTICATION &&
+            !client.session.state.value.loggedIn) {
+            val previous = mutableAccount.value?.userId
+            mutableAccount.value = null
+            handoffController.onAccountChanged(previous)
+        }
+        throw error
+    }
     override suspend fun accountLevel() = client.account.level()
     override suspend fun vipDetails(): local.salt.netease.ncmapi.model.VipDetails {
         val scope = captureAccountScope() ?: error("请先确认账号")
@@ -556,12 +565,30 @@ class NcmBridgeRepository private constructor(
         }
     }
 
-    override suspend fun clearCache(): Long {
-        val providerBytes = audioRuntimeBytes(clear = true)
-        return providerBytes + local.salt.netease.AudioCache.get(appContext).clear()
+    override suspend fun clearCache(): Long = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        // Only this bridge's authorized cache. Never clear independent host/legacy player files.
+        local.salt.netease.audio.AudioProviderRuntime.get(appContext).clearCache()
     }
 
-    override suspend fun cacheUsage(): Long = audioRuntimeBytes(clear = false)
+    override suspend fun coverCacheUsage(): Long = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        local.salt.netease.audio.CoverDiskCache.bytes(local.salt.netease.audio.CoverDiskCache.cache(appContext))
+    }
+
+    override suspend fun clearCoverCache(): Unit = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        local.salt.netease.audio.CoverDiskCache.clear(local.salt.netease.audio.CoverDiskCache.cache(appContext))
+    }
+
+    override suspend fun managedCacheStatus(): local.salt.netease.audio.ManagedCacheStatus =
+        kotlinx.coroutines.withContext(Dispatchers.IO) {
+            local.salt.netease.audio.AudioProviderRuntime.get(appContext).cacheStatus()
+        }
+
+    override suspend fun selectCacheLocation(location: local.salt.netease.audio.ManagedCacheDirectory.Location):
+            local.salt.netease.audio.ManagedCacheStatus = kotlinx.coroutines.withContext(Dispatchers.IO) {
+        local.salt.netease.audio.AudioProviderRuntime.get(appContext).selectCacheLocation(location)
+    }
+
+    override suspend fun cacheUsage(): Long = managedCacheStatus().currentBytes
 
     override suspend fun playQueue(songs: List<SongUi>, startIndex: Int) {
         client.session.initialize()
@@ -609,29 +636,13 @@ class NcmBridgeRepository private constructor(
     private suspend fun currentUserId(): Long = mutableAccount.value?.userId
         ?: client.account.profile().also { mutableAccount.value = it.toUi() }.accountId
 
-    private fun audioRuntimeBytes(clear: Boolean): Long {
-        val runtime = local.salt.netease.audio.AudioProviderRuntime.get(appContext)
-        return if (clear) runtime.clearCache() else runtime.cacheBytes
-    }
-
     companion object {
         @Volatile private var instance: NcmBridgeRepository? = null
-
-        private val qrLogger = object : NcmLogger {
-            private val status = Regex("""NCM (/weapi/login/qrcode/unikey/|/api/login/qrcode/client/login|/weapi/nuser/account/get/) attempt=\d+ http=\d+ code=-?\d+""")
-            override fun debug(message: String) {
-                if (status.matches(message)) Log.d("SaltNeteaseQr", message)
-            }
-            override fun warn(message: String) = Unit
-        }
 
         fun get(context: Context): NcmBridgeRepository = instance ?: synchronized(this) {
             instance ?: NcmBridgeRepository(
                 appContext = context.applicationContext,
-                client = NeteaseClient.create(context, logger =
-                    if (context.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) qrLogger
-                    else NcmLogger.None
-                ),
+                client = local.salt.netease.net.ModuleNeteaseClient.get(context),
             ).also { instance = it }
         }
     }

@@ -19,6 +19,11 @@ class FakeBridgeRepository : BridgeRepository {
     var likeImpl: suspend (SongUi, Boolean) -> Unit = { _, _ -> likeError?.let { throw it } }
     var dailyError: Throwable? = null
     var recommendedResult: List<PlaylistUi> = emptyList()
+    var recommendedError: Throwable? = null
+    var rankingsResult: List<PlaylistUi> = emptyList()
+    var rankingsError: Throwable? = null
+    var hotResult: List<PlaylistUi> = emptyList()
+    var hotError: Throwable? = null
     var likedSongsResult: List<SongUi> = emptyList()
     var likedPlaylist: PlaylistUi = PlaylistUi(1, "Test", null, 1, "me", true, false)
     var detailSongs: List<SongUi> = emptyList()
@@ -32,9 +37,18 @@ class FakeBridgeRepository : BridgeRepository {
         dailyError?.let { throw it }
         return emptyList()
     }
-    override suspend fun recommendedPlaylists() = recommendedResult
-    override suspend fun rankings() = emptyList<PlaylistUi>()
-    override suspend fun hotPlaylists() = emptyList<PlaylistUi>()
+    override suspend fun recommendedPlaylists(): List<PlaylistUi> {
+        recommendedError?.let { throw it }
+        return recommendedResult
+    }
+    override suspend fun rankings(): List<PlaylistUi> {
+        rankingsError?.let { throw it }
+        return rankingsResult
+    }
+    override suspend fun hotPlaylists(): List<PlaylistUi> {
+        hotError?.let { throw it }
+        return hotResult
+    }
     override suspend fun personalFm() = personalFmImpl()
     override suspend fun personalRoam(cursor: String?) = personalRoamImpl(cursor)
     override suspend fun searchSuggestions(query: String) = listOf("$query-suggest")

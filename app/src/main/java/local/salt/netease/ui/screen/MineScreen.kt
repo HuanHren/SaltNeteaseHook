@@ -6,6 +6,13 @@
 package local.salt.netease.ui.screen
 
 import android.graphics.Bitmap
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.os.Build
+import android.os.PersistableBundle
+import androidx.compose.ui.platform.LocalContext
+import local.salt.netease.diagnostics.PlaybackDiagnostics
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
 import androidx.compose.foundation.Image
@@ -65,6 +72,7 @@ import com.moriafly.salt.ui.Text
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import local.salt.netease.ui.model.MineUiState
+import local.salt.netease.audio.ManagedCacheDirectory
 import local.salt.netease.ncmapi.model.ListeningPeriod
 import local.salt.netease.ui.model.QrLoginUiState
 
@@ -77,6 +85,7 @@ fun MineScreen(
     onLogout: () -> Unit,
     onQuality: () -> Unit,
     onClearCache: () -> Unit,
+    onClearCoverCache: () -> Unit,
     onGlass: (Boolean) -> Unit,
     onReduceMotion: (Boolean) -> Unit,
     onPlaybackReporting: (Boolean) -> Unit,
@@ -85,9 +94,14 @@ fun MineScreen(
     onRefreshSession: () -> Unit = {},
     onVipDetails: () -> Unit = {},
     onListeningReport: (local.salt.netease.ncmapi.model.ListeningPeriod) -> Unit = {},
+    onRefreshCache: () -> Unit = {},
+    onSelectCacheLocation: (ManagedCacheDirectory.Location) -> Unit = {},
 ) {
     var webLogin by remember { mutableStateOf(false) }
     var manualLogin by remember { mutableStateOf(false) }
+    var clearCacheDialog by rememberSaveable { mutableStateOf(false) }
+    var clearCoverCacheDialog by rememberSaveable { mutableStateOf(false) }
+    var backgroundGuide by rememberSaveable { mutableStateOf(false) }
     var loginNotice by remember { mutableStateOf(false) }
     var savedPage by rememberSaveable { mutableStateOf(MinePage.HOME.name) }
     var savedOwner by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -113,6 +127,7 @@ fun MineScreen(
         if (state.qrLogin.waiting) onStopQr()
         manualLogin = false
         navigate(MineRoute(page, accountId.takeIf { page.accountBound }))
+        if (page == MinePage.CACHE) onRefreshCache()
     }
     fun goBack() {
         when {
@@ -125,6 +140,10 @@ fun MineScreen(
     // A restored route must never display another account's report or membership data.
     LaunchedEffect(accountId, requested) {
         if (requested != route) navigate(route)
+        if (route.page != MinePage.CACHE) {
+            clearCacheDialog = false
+            clearCoverCacheDialog = false
+        }
         if (accountId != null) loginNotice = false
     }
     if (LocalOnBackPressedDispatcherOwner.current != null) {
@@ -133,6 +152,35 @@ fun MineScreen(
             onBack = ::goBack,
         )
     }
+    if (clearCacheDialog && route.page == MinePage.CACHE) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { clearCacheDialog = false }) {
+            OpaqueDialogSurface {
+                    Text("清理授权音频缓存？", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text("仅清理桥在内部及可访问应用专属外部目录中的可再生成授权缓存。不会删除封面、系统代码缓存、个人歌曲、账号、收藏或椒盐原生缓存。", color = SaltTheme.colors.subText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { clearCacheDialog = false }, text = "取消", appearance = ButtonAppearance.Subtle,
+                            modifier = Modifier.weight(1f))
+                        Button(onClick = { clearCacheDialog = false; onClearCache() }, text = "确认清理",
+                            enabled = !state.cacheUpdating, modifier = Modifier.weight(1f))
+                    }
+            }
+        }
+    }
+    if (clearCoverCacheDialog && route.page == MinePage.CACHE) {
+        androidx.compose.ui.window.Dialog(onDismissRequest = { clearCoverCacheDialog = false }) {
+            OpaqueDialogSurface {
+                    Text("清理封面图片缓存？", fontWeight = FontWeight.Bold, fontSize = 20.sp)
+                    Text("只清理本桥接应用的可再生成封面磁盘缓存，不影响正在播放的音频、账号、收藏或其它数据。正在读取的图片释放后才清除，下次访问可能重新加载封面。", color = SaltTheme.colors.subText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { clearCoverCacheDialog = false }, text = "取消", appearance = ButtonAppearance.Subtle,
+                            modifier = Modifier.weight(1f))
+                        Button(onClick = { clearCoverCacheDialog = false; onClearCoverCache() }, text = "确认清理封面",
+                            enabled = !state.cacheUpdating, modifier = Modifier.weight(1f))
+                    }
+            }
+        }
+    }
+    if (backgroundGuide) BackgroundPlaybackGuide { backgroundGuide = false }
     if (webLogin) {
         AccountLoginDialog(
             onDismiss = { webLogin = false },
@@ -305,18 +353,97 @@ fun MineScreen(
                                 Item(onClick = onQuality, text = "默认音质", sub = qualityLabel(state.quality),
                                     arrowType = ItemArrowType.Arrow)
                                 ItemSwitcher(state = state.playbackReportingEnabled, onChange = onPlaybackReporting, text = "同步真实听歌记录")
+                                Item(onClick = { backgroundGuide = true }, text = "后台播放设置",
+                                    sub = "切换应用或锁屏无声时，查看电池设置引导", arrowType = ItemArrowType.Arrow)
                             }
                         }
                         item("cache") {
                             MinePreferenceGroup("存储") {
-                                Item(onClick = onClearCache, text = "缓存管理",
-                                    sub = "${formatCacheBytes(state.cacheBytes)} · 点击清理", arrowType = ItemArrowType.Arrow)
+                                Item(onClick = { open(MinePage.CACHE) }, text = "缓存管理",
+                                    sub = "系统缓存：" + formatCacheBytes(state.managedCache?.systemCacheBytes ?: -1L), arrowType = ItemArrowType.Arrow)
                             }
                         }
                         if (state.diagnostics.isNotEmpty()) item("playback-diagnostics") {
                             MinePreferenceGroup("操作结果") {
                                 state.diagnostics.forEach { Text(it, color = SaltTheme.colors.subText,
                                     modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) }
+                            }
+                        }
+                    }
+                    MinePage.CACHE -> {
+                        item("system-cache") {
+                            MinePreferenceGroup("应用系统缓存") {
+                                ItemValue(text = "Android 系统统计", sub = formatCacheBytes(state.managedCache?.systemCacheBytes ?: -1L))
+                                Text("统计本桥接应用所在存储卷的全部系统缓存，包括授权音频、封面图片、代码缓存等；不包含 APK 或非缓存用户数据。其他存储卷可能不在此统计中。此数值不等于本页两项可清理缓存的总和，清理后系统统计可能有延迟。",
+                                    color = SaltTheme.colors.subText, fontSize = 13.sp, modifier = Modifier.padding(14.dp))
+                            }
+                        }
+                        item("cache-path") {
+                            MinePreferenceGroup("授权音频缓存（可管理部分）") {
+                                val snapshot = state.managedCache
+                                if (snapshot == null) {
+                                    Text("缓存状态尚未读取", color = SaltTheme.colors.subText,
+                                        modifier = Modifier.padding(14.dp))
+                                } else {
+                                    ItemValue(text = "当前：" + cacheLocationLabel(snapshot.activeLocation), sub = formatCacheBytes(snapshot.currentBytes))
+                                    Text(snapshot.activePath, color = SaltTheme.colors.subText,
+                                        fontSize = 12.sp, modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp))
+                                    ItemValue(text = "其他可访问的授权音频缓存", sub = formatCacheBytes(snapshot.otherBytes))
+                                    Text("这里只统计磁盘授权音频文件；播放时的临时内存分段缓冲不计入磁盘容量，故播放中也可能显示 0 B。",
+                                        color = SaltTheme.colors.subText, fontSize = 13.sp,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp))
+                                    snapshot.notice?.let { Text(it, color = SaltTheme.colors.subText,
+                                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) }
+                                }
+                                Item(onClick = onRefreshCache, text = "刷新缓存状态",
+                                    sub = if (state.cacheUpdating) "正在处理…" else "读取真实容量", arrowType = ItemArrowType.Arrow)
+                            }
+                        }
+                        item("cover-cache") {
+                            MinePreferenceGroup("封面图片缓存（磁盘）") {
+                                ItemValue(text = "Coil 封面条目容量", sub = formatCacheBytes(state.coverCacheBytes))
+                                Text("使用图片加载器自身的缓存接口统计与清理。正在读取的条目可能稍后释放；不清理内存图片或授权音频，也不包含缓存日志占用。",
+                                    modifier = Modifier.padding(14.dp), color = SaltTheme.colors.subText, fontSize = 13.sp)
+                                Button(onClick = { clearCoverCacheDialog = true }, text = "清理封面图片缓存",
+                                    enabled = !state.cacheUpdating && state.coverCacheBytes >= 0,
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp))
+                            }
+                        }
+                        if (state.cacheMessage != null || state.cacheError != null) item("cache-operation-result") {
+                            MinePreferenceGroup("缓存操作结果") {
+                                state.cacheMessage?.let { Text(it, color = SaltTheme.colors.subText, modifier = Modifier.padding(14.dp)) }
+                                state.cacheError?.let { Text(it, color = SaltTheme.colors.subText, modifier = Modifier.padding(14.dp)) }
+                            }
+                        }
+                        item("choose-cache-location") {
+                            MinePreferenceGroup("选择缓存存档位置") {
+                                val snapshot = state.managedCache
+                                if (snapshot != null) {
+                                    ItemValue(text = "下次启动所选位置", sub = cacheLocationLabel(snapshot.selectedLocation))
+                                    Item(onClick = { if (!state.cacheUpdating) onSelectCacheLocation(ManagedCacheDirectory.Location.INTERNAL) },
+                                        text = "恢复默认（应用内部缓存）", arrowType = ItemArrowType.Arrow)
+                                    Text(snapshot.internalPath, color = SaltTheme.colors.subText, fontSize = 12.sp,
+                                        modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+                                    if (snapshot.externalPath != null) {
+                                        Item(onClick = { if (!state.cacheUpdating) onSelectCacheLocation(ManagedCacheDirectory.Location.APP_EXTERNAL) },
+                                            text = "应用专属外部缓存", arrowType = ItemArrowType.Arrow)
+                                        Text(snapshot.externalPath, color = SaltTheme.colors.subText, fontSize = 12.sp,
+                                            modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp))
+                                    } else ItemValue(text = "应用专属外部缓存", sub = "当前不可用")
+                                }
+                                Text("仅支持系统提供的应用专属缓存目录，不支持任意共享文件夹。切换将在模块进程下次启动后生效，旧缓存保留并可清理。",
+                                    modifier = Modifier.padding(14.dp), color = SaltTheme.colors.subText, fontSize = 13.sp)
+                            }
+                        }
+                        item("clear-managed-cache") {
+                            MinePreferenceGroup("缓存清理") {
+                                if (state.managedCache?.busy == true) Text("正在播放或读取，停止后刷新缓存状态再清理。",
+                                    modifier = Modifier.padding(14.dp), color = SaltTheme.colors.subText)
+                                Text("此按钮只清理可再生成授权音频缓存。封面可用独立按钮清理；代码缓存、其他未识别缓存、椒盐原生缓存和用户数据不受影响。如需系统缓存清理，请使用 Android 应用存储设置，不要选择清除用户数据。",
+                                    modifier = Modifier.padding(14.dp), color = SaltTheme.colors.subText, fontSize = 13.sp)
+                                Button(onClick = { clearCacheDialog = true }, text = "清理授权音频缓存",
+                                    enabled = !state.cacheUpdating && state.managedCache != null && state.managedCache.busy != true,
+                                    modifier = Modifier.fillMaxWidth().padding(12.dp))
                             }
                         }
                     }
@@ -348,6 +475,9 @@ fun MineScreen(
                                 ItemValue(text = "播放回执", sub = if (state.playbackCapability) "宿主已声明支持" else "未连接或未声明")
                             }
                         }
+                        item("copy-playback-diagnostics") {
+                            PlaybackDiagnosticsCopy()
+                        }
                         if (state.diagnostics.isNotEmpty()) item("diagnostics") {
                             MinePreferenceGroup("诊断信息") {
                                 state.diagnostics.forEach { Text(it, color = SaltTheme.colors.subText,
@@ -364,7 +494,7 @@ fun MineScreen(
 
 internal enum class MinePage(val title: String, val accountBound: Boolean = false) {
     HOME("我的"), ACCOUNT("账号与会员", true), REPORTS("听歌报告", true),
-    REPORT("听歌详情", true), PLAYBACK("播放与缓存"), APPEARANCE("外观与交互"),
+    REPORT("听歌详情", true), PLAYBACK("播放与缓存"), CACHE("缓存管理"), APPEARANCE("外观与交互"),
     CONNECTION("连接与诊断"),
 }
 
@@ -379,7 +509,50 @@ internal data class MineRoute(
         else -> this
     }
 
-    fun back(): MineRoute = if (page == MinePage.REPORT) MineRoute(MinePage.REPORTS, accountId) else MineRoute()
+    fun back(): MineRoute = when (page) {
+        MinePage.REPORT -> MineRoute(MinePage.REPORTS, accountId)
+        MinePage.CACHE -> MineRoute(MinePage.PLAYBACK)
+        else -> MineRoute()
+    }
+}
+
+@Composable
+private fun PlaybackDiagnosticsCopy() {
+    val context = LocalContext.current
+    var notice by remember { mutableStateOf<String?>(null) }
+    MinePreferenceGroup("播放诊断报告") {
+        Item(
+            onClick = {
+                notice = try {
+                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                    if (clipboard == null) {
+                        "剪贴板暂不可用"
+                    } else {
+                        val clip = ClipData.newPlainText("SaltNetease 播放诊断", PlaybackDiagnostics.report())
+                        if (Build.VERSION.SDK_INT >= 24) {
+                            clip.description.extras = PersistableBundle().apply {
+                                putBoolean("android.content.extra.IS_SENSITIVE", true)
+                            }
+                        }
+                        clipboard.setPrimaryClip(clip)
+                        "已复制，可粘贴回传。"
+                    }
+                } catch (_: Exception) {
+                    "复制失败，请重试"
+                }
+            },
+            text = "复制播放诊断",
+            sub = "仅模块当前进程的阶段、状态与读取异常",
+            arrowType = ItemArrowType.Arrow,
+        )
+        Text(
+            "复现问题后复制；报告不含账号、签名、链接或凭据。椒盐宿主日志请另从 LSPosed 导出。模块进程重启后旧报告不保留。",
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            color = SaltTheme.colors.subText, fontSize = 13.sp,
+        )
+        notice?.let { Text(it, modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+            color = SaltTheme.colors.subText) }
+    }
 }
 
 @Composable
@@ -593,7 +766,13 @@ private fun qualityLabel(level: String): String = when (level) {
     else -> level
 }
 
+private fun cacheLocationLabel(location: ManagedCacheDirectory.Location) = when (location) {
+    ManagedCacheDirectory.Location.INTERNAL -> "应用内部缓存"
+    ManagedCacheDirectory.Location.APP_EXTERNAL -> "应用专属外部缓存"
+}
+
 private fun formatCacheBytes(bytes: Long): String = when {
+    bytes < 0 -> "容量未能读取"
     bytes >= 1024 * 1024 -> "%.1f MiB".format(bytes / 1024.0 / 1024.0)
     bytes >= 1024 -> "%.1f KiB".format(bytes / 1024.0)
     else -> "$bytes B"

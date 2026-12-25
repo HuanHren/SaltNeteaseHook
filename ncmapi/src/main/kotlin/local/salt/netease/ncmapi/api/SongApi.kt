@@ -20,6 +20,7 @@ import local.salt.netease.ncmapi.internal.objects
 import local.salt.netease.ncmapi.internal.privilegeFrom
 import local.salt.netease.ncmapi.internal.songFrom
 import local.salt.netease.ncmapi.model.Song
+import local.salt.netease.ncmapi.session.SessionInfo
 import local.salt.netease.ncmapi.transport.NcmRequest
 import local.salt.netease.ncmapi.transport.NcmTransport
 import local.salt.netease.ncmapi.transport.SessionMode
@@ -27,6 +28,13 @@ import local.salt.netease.ncmapi.transport.SessionMode
 public class SongApi internal constructor(private val transport: NcmTransport) {
     public suspend fun detail(songId: Long): Song = details(listOf(songId)).firstOrNull()
         ?: throw NcmException(NcmException.Kind.NOT_FOUND, "The song detail was not returned", businessCode = 404)
+
+    /** A sparse queue item may omit artwork. Resolve only the exact authorized song's metadata,
+     * never a guessed album or search match, and never use cookies from a new account. */
+    public suspend fun artworkForSession(songId: Long, session: SessionInfo): String? {
+        require(songId > 0 && session.loggedIn == (session.accountId != null))
+        return songBatch(listOf(songId), session)[songId]?.album?.pictureUrl
+    }
 
     public suspend fun details(songIds: List<Long>, batchSize: Int = 500): List<Song> {
         require(songIds.isNotEmpty()) { "songIds must not be empty" }
@@ -152,11 +160,18 @@ public class SongApi internal constructor(private val transport: NcmTransport) {
         transport.request(NcmRequest(path, fields, sessionMode = SessionMode.OPTIONAL,
             crypto = RequestCrypto.EAPI)).body
 
-    internal suspend fun songBatch(songIds: List<Long>): Map<Long, Song> {
+    internal suspend fun songBatch(songIds: List<Long>, session: SessionInfo? = null): Map<Long, Song> {
         val response = transport.request(
             NcmRequest(
                 path = "/weapi/v3/song/detail",
-                sessionMode = SessionMode.OPTIONAL,
+                sessionMode = when {
+                    session == null -> SessionMode.OPTIONAL
+                    session.loggedIn -> SessionMode.REQUIRED
+                    else -> SessionMode.NONE
+                },
+                expectedAccountId = session?.takeIf { it.loggedIn }?.accountId,
+                expectedGeneration = session?.takeIf { it.loggedIn }?.generation,
+                maxRetries = if (session == null) null else 0,
                 data = mapOf("ids" to idsJson(songIds), "c" to idObjectsJson(songIds)),
             ),
         )

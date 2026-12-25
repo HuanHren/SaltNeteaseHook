@@ -27,53 +27,62 @@ public final class HostBridgeConnector implements ServiceConnection {
     private static HostBridgeConnector instance;
 
     private final Context context;
+    private final ActivePlaybackPriority playbackPriority;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
-    private final IBinder.DeathRecipient serviceDeathRecipient = this::onServiceBinderDied;
+    private IBinder.DeathRecipient serviceDeathRecipient;
+    private final ServiceBindingState<IBinder> connection = new ServiceBindingState<>();
     private final Runnable retryBind = new Runnable() {
         @Override
         public void run() {
-            retryScheduled = false;
-            bind();
+            synchronized (HostBridgeConnector.this) {
+                retryScheduled = false;
+                bind();
+            }
         }
     };
 
     private SaltPlayer1300Adapter adapter;
-    private IHandoffService service;
-    /** True from a successful bindService until disconnect/unbind, including while connected. */
-    private boolean binding;
+    private HostCommand command;
+    private volatile IHandoffService service;
     private boolean retryScheduled;
     private boolean closed;
 
     private HostBridgeConnector(Context context) {
         this.context = context.getApplicationContext();
+        this.playbackPriority = new ActivePlaybackPriority(
+                new ImportantPlaybackBinding(this.context, HostBridgeConnector::logInfo));
         this.adapter = new SaltPlayer1300Adapter(this.context);
+        this.command = new HostCommand(adapter);
     }
 
     public static synchronized void connect(Context context) {
         if (instance == null) {
             instance = new HostBridgeConnector(context);
         }
-        instance.reconnectBackoff.reset();
-        if (instance.service == null && !instance.binding) {
-            instance.bind();
-        }
+        instance.rearm();
     }
 
-    private void bind() {
-        if (closed || service != null || binding) {
+    private synchronized void rearm() {
+        reconnectBackoff.reset();
+        if (service == null && connection.canBind()) bind();
+    }
+
+    private synchronized void bind() {
+        if (closed || service != null || !connection.canBind()) {
             return;
         }
         Intent intent = new Intent().setClassName(HandoffContract.MODULE_PACKAGE,
                 HandoffService.class.getName());
         try {
-            binding = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
-            logInfo("HandoffService bind requested=" + binding);
-            if (!binding) {
+            boolean bound = context.bindService(intent, this, Context.BIND_AUTO_CREATE);
+            connection.markBound(bound);
+            logInfo("HandoffService bind requested=" + bound);
+            if (!bound) {
                 scheduleRebind();
             }
         } catch (Exception error) {
-            binding = false;
+            connection.markBound(false);
             logInfo("HandoffService bind failed: " + error.getClass().getSimpleName());
             logError(error);
             scheduleRebind();
@@ -107,88 +116,87 @@ public final class HostBridgeConnector implements ServiceConnection {
     }
 
     @Override
-    public void onServiceConnected(ComponentName name, IBinder binder) {
+    public synchronized void onServiceConnected(ComponentName name, IBinder binder) {
+        if (closed || connection.canBind() || connection.current() == binder) return;
+        // A replacement may arrive without the earlier Binder-death callback.
+        clearConnected(connection.current());
+        if (!connection.connect(binder)) return;
+        final IBinder.DeathRecipient recipient = () ->
+                mainHandler.post(() -> onServiceBinderDied(binder));
         try {
             service = IHandoffService.Stub.asInterface(binder);
-            binder.linkToDeath(serviceDeathRecipient, 0);
-            service.registerHost(new HostCommand());
+            serviceDeathRecipient = recipient;
+            binder.linkToDeath(recipient, 0);
+            service.registerHost(command);
             cancelRebind();
             reconnectBackoff.reset();
             logInfo("HandoffService host registered");
         } catch (Exception error) {
-            unlinkServiceDeath();
-            service = null;
             logInfo("Host registration failed: " + error.getClass().getSimpleName());
             logError(error);
-            unbindQuietly();
-            scheduleRebind();
+            handleTerminalDisconnect();
         }
     }
 
     @Override
-    public void onServiceDisconnected(ComponentName name) {
-        handleDisconnect(false);
+    public synchronized void onServiceDisconnected(ComponentName name) {
+        // The framework binding is still active and will reconnect on its own.
+        clearConnected(connection.current());
     }
 
     @Override
-    public void onBindingDied(ComponentName name) {
-        handleDisconnect(true);
+    public synchronized void onBindingDied(ComponentName name) {
+        handleTerminalDisconnect();
     }
 
     @Override
-    public void onNullBinding(ComponentName name) {
-        handleDisconnect(true);
+    public synchronized void onNullBinding(ComponentName name) {
+        handleTerminalDisconnect();
     }
 
-    private void onServiceBinderDied() {
-        mainHandler.post(() -> handleDisconnect(true));
+    private synchronized void onServiceBinderDied(IBinder deadBinder) {
+        if (!closed) clearConnected(deadBinder);
     }
 
-    private void handleDisconnect(boolean unbind) {
-        if (closed) {
-            return;
-        }
-        unlinkServiceDeath();
+    private void clearConnected(IBinder expected) {
+        if (!connection.disconnect(expected)) return;
+        unlinkServiceDeath(expected);
         service = null;
-        if (unbind) {
-            unbindQuietly();
-        } else {
-            // Android has already torn down this connection; do not unbind it a second time.
-            binding = false;
-        }
-        adapter.close();
+        playbackPriority.releaseOwner(command);
+        adapter.close(); // Does not stop native playback or replay a queue.
         adapter = new SaltPlayer1300Adapter(context);
-        bind();
+        command = new HostCommand(adapter);
     }
 
-    private void close() {
+    private void handleTerminalDisconnect() {
+        if (closed) return;
+        clearConnected(connection.current());
+        unbindQuietly();
+        scheduleRebind();
+    }
+
+    private synchronized void close() {
         closed = true;
         cancelRebind();
-        unlinkServiceDeath();
+        IBinder binder = connection.current();
+        unlinkServiceDeath(binder);
+        playbackPriority.releaseOwner(command);
         adapter.close();
         service = null;
         unbindQuietly();
     }
 
-    private void unlinkServiceDeath() {
-        if (service == null) {
-            return;
-        }
-        try {
-            service.asBinder().unlinkToDeath(serviceDeathRecipient, 0);
-        } catch (Exception ignored) {
+    private void unlinkServiceDeath(IBinder binder) {
+        IBinder.DeathRecipient recipient = serviceDeathRecipient;
+        serviceDeathRecipient = null;
+        if (binder != null && recipient != null) {
+            try { binder.unlinkToDeath(recipient, 0); } catch (Exception ignored) {}
         }
     }
 
     private void unbindQuietly() {
-        if (!binding) {
-            return;
-        }
-        binding = false;
-        try {
-            context.unbindService(this);
-        } catch (Exception ignored) {
-        }
+        if (!connection.takeBinding()) return;
+        try { context.unbindService(this); } catch (Exception ignored) {}
     }
 
     private static void logInfo(String message) {
@@ -201,14 +209,25 @@ public final class HostBridgeConnector implements ServiceConnection {
     }
 
     private static void logError(Throwable error) {
+        // Transport exceptions may carry URI/query credentials. Log only the class,
+        // consistently with the module-side handoff logging, never stack/cause/message.
+        String type = error.getClass().getSimpleName();
         try {
-            XposedBridge.log(error);
+            XposedBridge.log("SaltNeteaseHook: Host bridge error: " + type);
         } catch (Throwable ignored) {
-            Log.w(TAG, "Host bridge error: " + error.getClass().getSimpleName());
+            Log.w(TAG, "Host bridge error: " + type);
+        }
+    }
+
+    private synchronized void beginPriority(HostCommand owner, QueueSnapshot snapshot) {
+        if (!closed && command == owner && service != null) {
+            playbackPriority.begin(owner, snapshot);
         }
     }
 
     private final class HostCommand extends IHostCommand.Stub {
+        private final SaltPlayer1300Adapter adapter;
+        HostCommand(SaltPlayer1300Adapter adapter) { this.adapter = adapter; }
         @Override
         public int capabilities() {
             HostCapabilities capabilities = adapter.getCapabilities();
@@ -223,11 +242,13 @@ public final class HostBridgeConnector implements ServiceConnection {
         @Override
         public void submit(String manifestUri, IHostCallback callback) {
             QueueSnapshot snapshot = readManifest(manifestUri);
-            adapter.submit(snapshot, new CallbackBridge(callback));
+            mainHandler.post(() -> beginPriority(this, snapshot));
+            adapter.submit(snapshot, new CallbackBridge(this, callback));
         }
 
         @Override
         public void cancel(String requestId) {
+            mainHandler.post(() -> playbackPriority.cancel(this, requestId));
             adapter.cancel(requestId);
         }
 
@@ -258,6 +279,7 @@ public final class HostBridgeConnector implements ServiceConnection {
 
         @Override
         public void close() {
+            mainHandler.post(() -> playbackPriority.releaseOwner(this));
             adapter.close();
         }
     }
@@ -284,15 +306,18 @@ public final class HostBridgeConnector implements ServiceConnection {
         }
     }
 
-    private static final class CallbackBridge implements local.salt.netease.playback.HostAdapter.Callback {
+    private final class CallbackBridge implements local.salt.netease.playback.HostAdapter.Callback {
+        private final HostCommand owner;
         private final IHostCallback callback;
 
-        CallbackBridge(IHostCallback callback) {
+        CallbackBridge(HostCommand owner, IHostCallback callback) {
+            this.owner = owner;
             this.callback = callback;
         }
 
         @Override
         public void onReceipt(PlaybackReceipt receipt) {
+            playbackPriority.observe(owner, receipt);
             try {
                 callback.onReceipt(receipt.getRequestId(), receipt.getQueueId(), receipt.getRevision(),
                         receipt.getEntryId(), receipt.getSequence(), receipt.getState().ordinal(),

@@ -438,6 +438,8 @@ fun PlaybackStatusBar(state: HandoffUiState, onOpenSalt: () -> Unit, reduceMotio
                         text = when (state.stage) {
                             PlaybackState.PLAYING -> "椒盐正在播放"
                             PlaybackState.PAUSED -> "椒盐已暂停"
+                            PlaybackState.BUFFERING -> "椒盐缓冲中"
+                            PlaybackState.OUTPUT_UNCONFIRMED -> "椒盐音频输出未确认"
                             PlaybackState.QUEUE_CONFIRMED -> "椒盐已接收 ${state.acceptedCount} 首"
                             PlaybackState.FAILED -> "交接失败"
                             PlaybackState.TIMEOUT -> "尚未收到椒盐确认"

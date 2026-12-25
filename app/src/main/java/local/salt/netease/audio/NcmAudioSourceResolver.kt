@@ -12,6 +12,18 @@ class NcmAudioSourceResolver(
     private val client: NeteaseClient,
     private val legacyHeaders: NeteaseApi,
 ) : AudioSourceResolver {
+    @Volatile private var initialized = false
+
+    override fun requireCurrentAccount(accountKey: String) {
+        if (!initialized) {
+            runBlocking { client.session.initialize() }
+            initialized = true
+        }
+        check(AudioSessionIdentity.matches(accountKey, client.session.state.value)) {
+            "Audio authorization session changed"
+        }
+    }
+
     override fun resolve(
         accountId: String,
         songId: Long,
@@ -19,9 +31,17 @@ class NcmAudioSourceResolver(
         token: CancellationToken,
     ): AudioGrant = runBlocking {
         token.throwIfCancelled()
+        client.session.initialize()
+        initialized = true
+        // Capture session once; bound API checks it at every quality fallback. An anonymous
+        // URI always uses SessionMode.NONE, never cookies from a later login.
+        requireCurrentAccount(accountId)
+        val expected = client.session.state.value
+        check(AudioSessionIdentity.matches(accountId, expected)) { "Audio authorization session changed" }
         val level = AudioLevel.entries.first { it.wireValue == requestedLevel.apiValue() }
-        val source = client.audio.urlWithFallback(songId, level)
+        val source = client.audio.urlWithFallback(songId, level, expected)
         token.throwIfCancelled()
+        requireCurrentAccount(accountId)
         val uri = source.url
         check(uri != null && source.completePlaybackGranted) {
             "No complete authorized audio source is available"

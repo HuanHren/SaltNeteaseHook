@@ -10,6 +10,11 @@ import java.io.File;
 import java.io.FileOutputStream;
 import java.lang.reflect.Method;
 import java.util.List;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Future;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
@@ -20,6 +25,16 @@ import local.salt.netease.host.HostMetadataBindings.Binding;
 /** Version-pinned hooks into native bitmap/lyrics readers. No host-side network clients. */
 public final class HostMetadataHooks {
     private static final Uri BRIDGE = Uri.parse("content://local.salt.netease.audio");
+    private static final ConcurrentHashMap<String, Long> ART_LOG_TIME = new ConcurrentHashMap<>();
+    // Bound the host decoder's wait as well as the module wait. A stuck Binder transaction
+    // cannot accumulate an unbounded queue in the native image worker.
+    private static final ThreadPoolExecutor ART_IPC = new ThreadPoolExecutor(
+            0, 2, 15L, TimeUnit.SECONDS, new SynchronousQueue<>(), runnable -> {
+        Thread thread = new Thread(runnable, "SaltBridgeArtworkIpc");
+        thread.setDaemon(true);
+        return thread;
+    }, new ThreadPoolExecutor.AbortPolicy());
+    private static final long ART_IPC_WAIT_MS = 2400L;
 
     private HostMetadataHooks() {}
 
@@ -38,16 +53,32 @@ public final class HostMetadataHooks {
             if (decode.getReturnType() != Object.class) throw new NoSuchMethodException("cover return type");
             XposedBridge.hookMethod(decode, new XC_MethodHook() {
                 @Override protected void beforeHookedMethod(MethodHookParam param) {
-                    if (Looper.myLooper() == Looper.getMainLooper()) return;
                     Object song = param.args[0];
+                    if (Looper.myLooper() == Looper.getMainLooper()) {
+                        if (isBridgeCandidate(song)) artDiagnostic("main_thread_skipped");
+                        return;
+                    }
                     Binding binding = currentBinding(song, controller, contract);
-                    if (binding == null) return;
+                    if (binding == null) {
+                        if (isBridgeCandidate(song)) artDiagnostic("binding_not_current");
+                        return;
+                    }
                     Bitmap bitmap = null;
                     try {
-                        byte[] bytes = read(app, binding, "art", HostMetadataBridge.MAX_ART_BYTES);
-                        if (bytes == null || !stillCurrent(song, binding, controller, contract)) return;
+                        byte[] bytes = readArtworkBounded(app, binding);
+                        if (bytes == null) {
+                            artDiagnostic("provider_no_payload");
+                            return;
+                        }
+                        if (!stillCurrent(song, binding, controller, contract)) {
+                            artDiagnostic("stale_after_provider");
+                            return;
+                        }
                         bitmap = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
-                        if (bitmap == null) return;
+                        if (bitmap == null) {
+                            artDiagnostic("native_decode_failed");
+                            return;
+                        }
                         int edge = (int) param.args[1];
                         if (edge > 0 && Math.max(bitmap.getWidth(), bitmap.getHeight()) > edge) {
                             double ratio = (double) edge / Math.max(bitmap.getWidth(), bitmap.getHeight());
@@ -60,8 +91,12 @@ public final class HostMetadataHooks {
                         if (stillCurrent(song, binding, controller, contract)) {
                             param.setResult(bitmap);
                             bitmap = null; // Host owns the returned bitmap.
+                            artDiagnostic("bitmap_supplied");
+                        } else {
+                            artDiagnostic("stale_after_decode");
                         }
                     } catch (Throwable ignored) {
+                        artDiagnostic("hook_failed");
                         // Optional metadata never stops native playback.
                     } finally {
                         if (bitmap != null && !bitmap.isRecycled()) bitmap.recycle();
@@ -129,6 +164,22 @@ public final class HostMetadataHooks {
         }
     }
 
+    // Reason-only diagnostics. Never log IDs, title, URI, exception message or image bytes.
+    private static boolean isBridgeCandidate(Object song) {
+        try {
+            Object id = XposedHelpers.callMethod(song, "getId");
+            return id instanceof String && ((String) id).startsWith("netease_");
+        } catch (Throwable ignored) { return false; }
+    }
+
+    private static void artDiagnostic(String reason) {
+        long now = android.os.SystemClock.elapsedRealtime();
+        Long previous = ART_LOG_TIME.get(reason);
+        if (previous != null && now - previous < 5000L) return;
+        ART_LOG_TIME.put(reason, now);
+        XposedBridge.log("SaltNeteaseHook: artwork outcome=" + reason);
+    }
+
     private static Binding currentBinding(Object song, Class<?> controller, SaltHostContract contract) {
         Binding binding = HostMetadataBindings.owned(song);
         return binding != null && stillCurrent(song, binding, controller, contract) ? binding : null;
@@ -143,6 +194,30 @@ public final class HostMetadataHooks {
                     && HostSongSpec.hostId(binding.entry).equals(XposedHelpers.callMethod(song, "getId"))
                     && binding.entry.getAudioUri().equals(XposedHelpers.callMethod(song, "getPath"));
         } catch (Throwable ignored) { return false; }
+    }
+
+    private static byte[] readArtworkBounded(Context context, Binding binding) {
+        Future<byte[]> request;
+        try {
+            request = ART_IPC.submit(() -> read(context, binding, "art", HostMetadataBridge.MAX_ART_BYTES));
+        } catch (RuntimeException busy) {
+            artDiagnostic("ipc_busy");
+            return null;
+        }
+        try {
+            return request.get(ART_IPC_WAIT_MS, TimeUnit.MILLISECONDS);
+        } catch (java.util.concurrent.TimeoutException timeout) {
+            artDiagnostic("ipc_timeout");
+            request.cancel(true);
+            return null;
+        } catch (InterruptedException interrupted) {
+            request.cancel(true);
+            Thread.currentThread().interrupt();
+            return null;
+        } catch (Exception unavailable) {
+            artDiagnostic("ipc_failed");
+            return null;
+        }
     }
 
     private static byte[] read(Context context, Binding binding, String kind, int maximum) {

@@ -34,6 +34,9 @@ public final class AudioProviderRuntime implements AutoCloseable {
     private final ExecutorService ioExecutor;
     private final HandlerThread callbackThread;
     private final AudioBlobStore store;
+    private final CacheStorageSettings cacheSettings;
+    private final ManagedCacheDirectory.Selection activeStorage;
+    private final CacheAccessGate cacheAccess = new CacheAccessGate();
     private final HttpTransport transport;
     private final AudioDownloader downloader;
     private final CachingAudioSourceResolver resolver;
@@ -59,7 +62,7 @@ public final class AudioProviderRuntime implements AutoCloseable {
     }
 
     public AudioProviderRuntime(Context context) throws IOException {
-        this(context, new NcmAudioSourceResolver(local.salt.netease.ncmapi.NeteaseClient.create(context),
+        this(context, new NcmAudioSourceResolver(local.salt.netease.net.ModuleNeteaseClient.get(context),
                 NeteaseApi.get(context)));
     }
 
@@ -70,10 +73,22 @@ public final class AudioProviderRuntime implements AutoCloseable {
             throw new NullPointerException("Context and source resolver are required");
         }
         this.context = context;
+        this.cacheSettings = new CacheStorageSettings(context);
+        ManagedCacheDirectory.Selection resolved = cacheSettings.resolve();
+        AudioBlobStore candidate;
+        try {
+            candidate = new AudioBlobStore(resolved.directory);
+        } catch (IOException | SecurityException failure) {
+            if (resolved.location != ManagedCacheDirectory.Location.APP_EXTERNAL) throw failure;
+            resolved = new ManagedCacheDirectory.Selection(ManagedCacheDirectory.Location.INTERNAL,
+                    ManagedCacheDirectory.checkedDirectory(cacheSettings.internalRoot(), true), true);
+            candidate = new AudioBlobStore(resolved.directory);
+        }
+        this.activeStorage = resolved;
+        this.store = candidate;
         this.ioExecutor = Executors.newCachedThreadPool();
         this.callbackThread = new HandlerThread("SaltAudioProxy");
         this.callbackThread.start();
-        this.store = new AudioBlobStore(new File(context.getCacheDir(), "authorized_audio"));
         this.transport = new HttpURLConnectionTransport(15_000, 30_000);
         this.downloader = new AudioDownloader(store, transport, ioExecutor);
         this.resolver = new CachingAudioSourceResolver(sourceResolver, ioExecutor, 256,
@@ -97,6 +112,12 @@ public final class AudioProviderRuntime implements AutoCloseable {
         }
     }
 
+    /** Recheck the currently pinned generation, including already-open API 26 proxy reads. */
+    public void requireCurrentAccount(String accountKey) throws Exception {
+        checkOpen();
+        resolver.requireCurrentAccount(accountKey);
+    }
+
     /** DIRECT is intentionally a remote URL; no loopback HTTP server is created. */
     public String resolveDirect(AudioRequest request, CancellationToken token) throws Exception {
         return resolve(request, token).getUrl();
@@ -105,27 +126,38 @@ public final class AudioProviderRuntime implements AutoCloseable {
     public Uri resolveContentUri(AudioRequest request, CancellationToken token) throws Exception {
         checkOpen();
         token.throwIfCancelled();
+        requireCurrentAccount(request.getAccountId());
         // URI creation is local-only. Network resolution happens when the host opens this URI.
         return uriFor(request);
     }
 
     public OpenedAudio open(AudioRequest request, CancellationToken token) throws Exception {
-        AudioGrant grant = resolve(request, token);
-        lastGrant = grant;
-        AudioRequest versioned = request.withVersion(grant.getSourceInfo().getVersion());
-        if (Build.VERSION.SDK_INT >= 26) {
-            RangedAudioReader reader = new RangedAudioReader(grant, store, transport, downloader,
-                    (previous, refreshToken) -> {
-                        AudioGrant fresh = resolver.refresh(previous.getAccountId(),
-                                previous.getSongId(), previous.getSourceInfo().getRequestedLevel(),
-                                refreshToken);
-                        requireRequestedVersion(versioned, fresh);
-                        return fresh;
-                    }, 256 * 1024, 16);
-            return new OpenedAudio(grant, reader, null);
+        CacheAccessGate.Lease lease = cacheAccess.open();
+        boolean transferred = false;
+        try {
+            AudioGrant grant = resolve(request, token);
+            lastGrant = grant;
+            AudioRequest versioned = request.withVersion(grant.getSourceInfo().getVersion());
+            if (Build.VERSION.SDK_INT >= 26) {
+                RangedAudioReader reader = new RangedAudioReader(grant, store, transport, downloader,
+                        (previous, refreshToken) -> {
+                            AudioGrant fresh = resolver.refresh(previous.getAccountId(),
+                                    previous.getSongId(), previous.getSourceInfo().getRequestedLevel(),
+                                    refreshToken);
+                            requireRequestedVersion(versioned, fresh);
+                            return fresh;
+                        }, 256 * 1024, 16);
+                OpenedAudio result = new OpenedAudio(grant, new LeasedAudioReadSession(reader, lease), null);
+                transferred = true;
+                return result;
+            }
+            AudioBlobStore.CacheEntry entry = materializeLegacy(versioned, grant, token);
+            OpenedAudio result = new OpenedAudio(grant, new LeasedAudioReadSession(new FileAudioReadSession(entry), lease), entry);
+            transferred = true;
+            return result;
+        } finally {
+            if (!transferred) lease.close();
         }
-        AudioBlobStore.CacheEntry entry = materializeLegacy(versioned, grant, token);
-        return new OpenedAudio(grant, new FileAudioReadSession(entry), entry);
     }
 
     private AudioBlobStore.CacheEntry materializeLegacy(AudioRequest request, AudioGrant initial,
@@ -208,17 +240,94 @@ public final class AudioProviderRuntime implements AutoCloseable {
         return lastGrant;
     }
 
+    /** Revoke only the old generation's grant metadata. Blob files are unreachable under
+     * the new generation key; leave them for ordinary cache clearing, never unlink a
+     * file still held by an active read lease. */
+    public void invalidateAuthorization(String accountKey) {
+        resolver.invalidateAccount(accountKey);
+    }
+
     public void invalidateAccount(String accountId) {
         resolver.invalidateAccount(accountId);
         store.removeAccount(accountId);
     }
 
-    public long clearCache() {
-        return store.clear();
+    public long clearCache() throws IOException {
+        // Keep all active descriptors and async downloads intact, including cancelled callers
+        // whose shared loader is still unwinding. New opens wait for this short cleanup.
+        return cacheAccess.whenIdle(() -> {
+            if (downloader.hasInFlightDownloads()) throw new CacheManagementException("缓存下载进行中，请稍后重试");
+            if (activeStorage.location == ManagedCacheDirectory.Location.APP_EXTERNAL
+                    && !activeStorage.directory.equals(checkedExternalDirectory(cacheSettings.externalRoot())))
+                throw new CacheManagementException("外部缓存当前不可安全访问，请恢复存储后重试");
+            long released = store.clear();
+            File internal = ManagedCacheDirectory.checkedDirectory(cacheSettings.internalRoot(), false);
+            if (!internal.equals(activeStorage.directory)) {
+                released = ManagedCacheDirectory.add(released, ManagedCacheDirectory.clearManaged(internal));
+            }
+            File externalRoot = cacheSettings.externalRoot();
+            if (externalRoot != null) {
+                File external = checkedExternalDirectory(externalRoot);
+                if (external != null && !external.equals(activeStorage.directory) && !external.equals(internal)) {
+                    released = ManagedCacheDirectory.add(released, ManagedCacheDirectory.clearManaged(external));
+                }
+            }
+            return released;
+        });
     }
 
     public long getCacheBytes() {
         return store.getTotalBytes();
+    }
+
+    /** Read the active path and disk usage; selecting a different path does not move files. */
+    public ManagedCacheStatus cacheStatus() throws IOException {
+        ManagedCacheDirectory.Location selected = cacheSettings.selected();
+        File internal = ManagedCacheDirectory.checkedDirectory(cacheSettings.internalRoot(), false);
+        File externalRoot = cacheSettings.externalRoot();
+        File external = checkedExternalDirectory(externalRoot);
+        long currentBytes = -1L;
+        long otherBytes = -1L;
+        String notice = externalRoot != null && external == null
+                ? "外部目录未通过安全检查，不读取或清理该位置" : null;
+        try {
+            if (activeStorage.location != ManagedCacheDirectory.Location.APP_EXTERNAL
+                    || (external != null && activeStorage.directory.equals(external))) {
+                currentBytes = ManagedCacheDirectory.managedBytes(activeStorage.directory);
+            }
+            long other = 0L;
+            if (!internal.equals(activeStorage.directory)) other = ManagedCacheDirectory.managedBytes(internal);
+            if (external != null && !external.equals(activeStorage.directory) && !external.equals(internal))
+                other = ManagedCacheDirectory.add(other, ManagedCacheDirectory.managedBytes(external));
+            otherBytes = other;
+        } catch (IOException | SecurityException failure) {
+            notice = "无法读取部分缓存容量";
+        }
+        if (activeStorage.fallback && selected == ManagedCacheDirectory.Location.APP_EXTERNAL) {
+            notice = "外部缓存启动时不可用，已安全使用内部缓存；下次启动重新检查";
+        } else if (activeStorage.location == ManagedCacheDirectory.Location.APP_EXTERNAL
+                && !activeStorage.directory.equals(external)) {
+            notice = "当前外部缓存不可用，容量未知";
+        } else if (selected != activeStorage.location) {
+            notice = "已保存选择，将在模块进程下次启动时生效";
+        }
+        return new ManagedCacheStatus(selected, activeStorage.location, activeStorage.directory.getPath(),
+                internal.getPath(), external == null ? null : external.getPath(), currentBytes, otherBytes,
+                cacheAccess.isActive() || downloader.hasInFlightDownloads(), notice, AppCacheStats.query(context));
+    }
+
+    private static File checkedExternalDirectory(File externalRoot) {
+        if (externalRoot == null) return null;
+        try {
+            return ManagedCacheDirectory.checkedDirectory(externalRoot, false);
+        } catch (IOException | SecurityException unsafe) {
+            return null;
+        }
+    }
+
+    public ManagedCacheStatus selectCacheLocation(ManagedCacheDirectory.Location location) throws IOException {
+        cacheSettings.select(location);
+        return cacheStatus();
     }
 
     private static void requireRequestedVersion(AudioRequest request, AudioGrant grant)

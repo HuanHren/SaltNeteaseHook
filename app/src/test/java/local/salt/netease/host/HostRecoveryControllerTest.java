@@ -81,6 +81,22 @@ public class HostRecoveryControllerTest {
     }
 
     @Test
+    public void advancingPlayheadWithoutConfirmedOutputIsObservedWithoutQueueMutation() {
+        submitAndPublishPlaying(snapshot);
+        host.publishPlayback(snapshot, true, false, false, 2_500L);
+        controller.onHostPlaybackChanged();
+        assertEquals(PlaybackState.OUTPUT_UNCONFIRMED, last().getState());
+        assertEquals(2_500L, last().getPositionMs());
+        assertTrue(last().getReason().contains("输出"));
+        assertEquals(1, host.submissions.size());
+        host.publishPlayback(snapshot, true, true, false, 3_000L);
+        assertFalse(controller.observeOutputIfUnconfirmed());
+        assertEquals(PlaybackState.PLAYING, last().getState());
+        assertEquals(3_000L, last().getPositionMs());
+        assertEquals(1, host.submissions.size());
+    }
+
+    @Test
     public void hostStateLossAndControllerRestartRequireFreshConfirmation() {
         submitAndPublishPlaying(snapshot);
         Object oldController = host.controller;

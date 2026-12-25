@@ -23,6 +23,17 @@ object ErrorMapper {
         return if (error is IOException) message(error) else "扫码登录失败，请刷新二维码"
     }
 
+    /** A list request identifies a service operation, not an individual removed song. */
+    fun discoveryListMessage(error: Throwable): String = when (error) {
+        is NcmException -> if (error.kind == NcmException.Kind.NOT_FOUND) {
+            "服务接口暂不可用（404）"
+        } else {
+            message(error)
+        }
+        is IOException -> message(error)
+        else -> "暂时无法获取列表，请稍后重试"
+    }
+
     fun message(error: Throwable): String = when (error) {
         is LyricParseException -> "歌词格式暂不支持"
         is NcmException -> when (error.kind) {

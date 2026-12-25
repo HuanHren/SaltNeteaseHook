@@ -21,7 +21,8 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
     private static final String TAG = "SaltNeteaseHandoff";
 
     private final Context context;
-    private final IBinder.DeathRecipient deathRecipient = this::onBinderDied;
+    private IBinder.DeathRecipient deathRecipient;
+    private final ServiceBindingState<IBinder> connection = new ServiceBindingState<>();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
     private final ReconnectBackoff submissionBackoff = new ReconnectBackoff();
@@ -44,11 +45,10 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
         }
     };
 
-    private IHandoffService service;
+    private volatile IHandoffService service;
     private QueueSnapshot pendingSnapshot;
     private Callback pendingCallback;
-    /** True from a successful bindService until disconnect/unbind, including while connected. */
-    private boolean binding;
+
     private boolean retryScheduled;
     private boolean submissionRetryScheduled;
     private boolean closed;
@@ -59,17 +59,18 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
     }
 
     private synchronized void bind() {
-        if (closed || service != null || binding) {
+        if (closed || service != null || !connection.canBind()) {
             return;
         }
         try {
-            binding = context.bindService(new Intent(context, HandoffService.class), this,
+            boolean bound = context.bindService(new Intent(context, HandoffService.class), this,
                     Context.BIND_AUTO_CREATE);
-            if (!binding) {
+            connection.markBound(bound);
+            if (!bound) {
                 scheduleRebind();
             }
         } catch (Exception error) {
-            binding = false;
+            connection.markBound(false);
             scheduleRebind();
         }
     }
@@ -257,7 +258,7 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
         pendingCallback = null;
         try {
             if (service != null) {
-                service.asBinder().unlinkToDeath(deathRecipient, 0);
+                unlinkServiceDeath(connection.current());
                 service.close();
             }
         } catch (Exception ignored) {
@@ -268,30 +269,28 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
 
     @Override
     public synchronized void onServiceConnected(ComponentName name, IBinder binder) {
-        if (closed) {
-            return;
-        }
+        if (closed || connection.canBind() || connection.current() == binder) return;
+        clearConnected(connection.current());
+        if (!connection.connect(binder)) return;
         service = IHandoffService.Stub.asInterface(binder);
+        final IBinder.DeathRecipient recipient = () ->
+                mainHandler.post(() -> onBinderDied(binder));
+        deathRecipient = recipient;
         try {
-            binder.linkToDeath(deathRecipient, 0);
+            binder.linkToDeath(recipient, 0);
         } catch (Exception error) {
-            service = null;
-            unbindQuietly();
-            scheduleRebind();
+            clearServiceAndRebind();
             return;
         }
         cancelRebind();
         reconnectBackoff.reset();
-        forward();
+        forward(); // Only an explicitly pending user request, never replay an old queue.
     }
 
     @Override
     public synchronized void onServiceDisconnected(ComponentName name) {
-        unlinkServiceDeath();
-        service = null;
-        // Android has already torn down this connection; do not unbind it a second time.
-        binding = false;
-        bind();
+        clearConnected(connection.current());
+        // Android retains the binding and reconnects without a second bindService call.
     }
 
     @Override
@@ -304,38 +303,34 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
         clearServiceAndRebind();
     }
 
-    private void onBinderDied() {
-        synchronized (this) {
-            clearServiceAndRebind();
-        }
+    private synchronized void onBinderDied(IBinder binder) {
+        if (!closed) clearConnected(binder);
+    }
+
+    private void clearConnected(IBinder expected) {
+        if (!connection.disconnect(expected)) return;
+        unlinkServiceDeath(expected);
+        service = null;
     }
 
     private void clearServiceAndRebind() {
-        unlinkServiceDeath();
-        service = null;
+        if (closed) return;
+        clearConnected(connection.current());
         unbindQuietly();
-        bind();
+        scheduleRebind();
     }
 
-    private void unlinkServiceDeath() {
-        if (service == null) {
-            return;
-        }
-        try {
-            service.asBinder().unlinkToDeath(deathRecipient, 0);
-        } catch (Exception ignored) {
+    private void unlinkServiceDeath(IBinder binder) {
+        IBinder.DeathRecipient recipient = deathRecipient;
+        deathRecipient = null;
+        if (binder != null && recipient != null) {
+            try { binder.unlinkToDeath(recipient, 0); } catch (Exception ignored) {}
         }
     }
 
     private void unbindQuietly() {
-        if (!binding) {
-            return;
-        }
-        binding = false;
-        try {
-            context.unbindService(this);
-        } catch (Exception ignored) {
-        }
+        if (!connection.takeBinding()) return;
+        try { context.unbindService(this); } catch (Exception ignored) {}
     }
 
     private static final class CallbackBridge extends IHostCallback.Stub {

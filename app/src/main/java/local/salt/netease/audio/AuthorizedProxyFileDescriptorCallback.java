@@ -6,36 +6,65 @@ import android.system.ErrnoException;
 import android.system.OsConstants;
 
 import java.io.IOException;
+import local.salt.netease.diagnostics.PlaybackDiagnostics;
 
 /** API 26+ binder-facing adapter. All parsing, caching and Range decisions stay in JVM code. */
 @TargetApi(26)
 public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescriptorCallback {
+    public interface AccountGuard { void check() throws Exception; }
+
     private final AudioReadSession session;
+    private final AccountGuard accountGuard;
     private final AudioCancellation cancellation = new AudioCancellation();
+    private boolean sampledRead;
+    private long lastReadSampleNs;
 
     public AuthorizedProxyFileDescriptorCallback(AudioReadSession session) {
-        if (session == null) {
+        this(session, () -> { });
+    }
+
+    public AuthorizedProxyFileDescriptorCallback(AudioReadSession session, AccountGuard accountGuard) {
+        if (session == null || accountGuard == null) {
             throw new NullPointerException("session == null");
         }
         this.session = session;
+        this.accountGuard = accountGuard;
     }
 
     @Override
     public long onGetSize() throws ErrnoException {
         try {
-            return session.length(cancellation);
+            accountGuard.check();
+            long length = session.length(cancellation);
+            accountGuard.check();
+            return length;
         } catch (Exception error) {
-            throw errno("onGetSize", error);
+            throw errno("onGetSize", -1L, 0, error);
         }
     }
 
     @Override
     public int onRead(long offset, int size, byte[] data) throws ErrnoException {
         try {
-            return session.read(offset, data, 0, size, cancellation);
+            accountGuard.check();
+            int read = session.read(offset, data, 0, size, cancellation);
+            accountGuard.check();
+            // AudioReadSession uses -1 EOF; Android's callback returns zero bytes at EOF.
+            int returned = read == -1 ? 0 : read;
+            sampleRead(offset, size, returned);
+            return returned;
         } catch (Exception error) {
-            throw errno("onRead", error);
+            throw errno("onRead", offset, size, error);
         }
+    }
+
+    private synchronized void sampleRead(long offset, int requested, int returned) {
+        long now = System.nanoTime();
+        if (sampledRead && now - lastReadSampleNs < 10_000_000_000L) return;
+        sampledRead = true;
+        lastReadSampleNs = now;
+        PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.AUDIO_RANGE_READ,
+                0L, "onRead offset=" + offset + " requested=" + requested + " count=" + returned);
     }
 
     @Override
@@ -50,6 +79,8 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
 
     @Override
     public void onRelease() {
+        PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
+                0L, "state=released mode=proxy");
         cancellation.cancel();
         try {
             session.close();
@@ -58,9 +89,19 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
         }
     }
 
-    private static ErrnoException errno(String operation, Exception error) {
+    private static ErrnoException errno(String operation, long offset, int size, Exception error) {
         int code = error instanceof java.io.InterruptedIOException
                 ? OsConstants.ECANCELED : OsConstants.EIO;
-        return new ErrnoException(operation, code, error);
+        // Do not attach the network exception as an Android/Binder-visible cause (it can
+        // contain the signed URL). Record only the operation and exception category.
+        String detail = operation + " offset=" + offset + " count=" + size
+                + " error=" + error.getClass().getSimpleName()
+                + (error instanceof HttpStatusException ? " http=" + ((HttpStatusException) error).getStatusCode() : "");
+        android.util.Log.w("SaltNeteaseAudio", detail);
+        local.salt.netease.diagnostics.PlaybackDiagnostics.record(null, null,
+                local.salt.netease.diagnostics.PlaybackDiagnostics.Stage.AUDIO_RANGE_READ,
+                local.salt.netease.diagnostics.PlaybackDiagnostics.Outcome.FAILED,
+                0L, detail, null);
+        return new ErrnoException(operation, code);
     }
 }

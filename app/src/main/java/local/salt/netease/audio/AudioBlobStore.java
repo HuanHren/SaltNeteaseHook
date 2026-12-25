@@ -79,7 +79,7 @@ public final class AudioBlobStore {
                 || maxEntries <= 0) {
             throw new IllegalArgumentException("Invalid audio cache limits");
         }
-        this.directory = directory;
+        this.directory = directory.getCanonicalFile();
         this.maxFileBytes = maxFileBytes;
         this.maxTotalBytes = maxTotalBytes;
         this.maxEntries = maxEntries;
@@ -237,22 +237,27 @@ public final class AudioBlobStore {
         }
     }
 
-    public synchronized long clear() {
-        long released = 0L;
-        File[] children = directory.listFiles();
-        if (children != null) {
-            for (File child : children) {
-                if (child.isFile()) {
-                    long length = child.length();
-                    if (child.delete()) {
-                        released += length;
+    public long clear() throws IOException {
+        synchronized (commitLocks) {
+            if (!commitLocks.isEmpty()) {
+                throw new CacheManagementException("缓存下载写入中，请稍后重试");
+            }
+            synchronized (this) {
+                try {
+                    return ManagedCacheDirectory.clearManaged(directory);
+                } finally {
+                    // A partial filesystem failure must not fabricate zero usage or lose
+                    // surviving entries. The visible byte snapshot scans the actual files.
+                    Iterator<Map.Entry<AudioCacheKey, CacheEntry>> iterator = entries.entrySet().iterator();
+                    totalBytes = 0L;
+                    while (iterator.hasNext()) {
+                        CacheEntry entry = iterator.next().getValue();
+                        if (!entry.file.isFile() || !manifestFor(entry.key).isFile()) iterator.remove();
+                        else totalBytes = ManagedCacheDirectory.add(totalBytes, entry.length);
                     }
                 }
             }
         }
-        entries.clear();
-        totalBytes = 0L;
-        return released;
     }
 
     public synchronized void removeAccount(String accountId) {
@@ -275,7 +280,8 @@ public final class AudioBlobStore {
 
     private void restoreMetadata() throws IOException {
         ensureDirectory();
-        File[] manifests = directory.listFiles((dir, name) -> name.endsWith(".meta"));
+        File[] manifests = directory.listFiles(file -> file.getName().endsWith(".meta")
+                && ManagedCacheDirectory.isManagedRegularFile(file));
         if (manifests == null) {
             return;
         }
@@ -299,7 +305,7 @@ public final class AudioBlobStore {
 
     private void validateComplete(CacheEntry entry) throws IOException {
         File expected = new File(directory, entry.key.fileToken() + ".audio");
-        if (!entry.file.equals(expected) || !entry.file.isFile()) {
+        if (!entry.file.equals(expected) || !ManagedCacheDirectory.isManagedRegularFile(entry.file)) {
             throw new IOException("Cached audio is missing");
         }
         if (entry.length <= 0L || entry.length > maxFileBytes
@@ -372,6 +378,8 @@ public final class AudioBlobStore {
         values.setProperty("lastAccess", Long.toString(entry.lastAccessMs));
         File target = manifestFor(key);
         File temporary = new File(directory, key.fileToken() + ".tmp");
+        if ((temporary.exists() || !temporary.getCanonicalFile().equals(temporary.getAbsoluteFile()))
+                && !temporary.delete()) throw new IOException("Cannot replace temporary cache manifest");
         try (FileOutputStream output = new FileOutputStream(temporary, false)) {
             values.store(output, null);
             output.getFD().sync();
@@ -446,6 +454,9 @@ public final class AudioBlobStore {
     }
 
     private void ensureDirectory() throws IOException {
+        if (!directory.getCanonicalFile().equals(directory.getAbsoluteFile())) {
+            throw new IOException("Audio cache directory is not safe");
+        }
         if (!directory.isDirectory() && !directory.mkdirs() && !directory.isDirectory()) {
             throw new IOException("Cannot create audio cache directory");
         }

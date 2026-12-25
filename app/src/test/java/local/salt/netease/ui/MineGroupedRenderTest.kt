@@ -1,11 +1,19 @@
 package local.salt.netease.ui
 
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.semantics.SemanticsActions
+import androidx.compose.ui.test.performSemanticsAction
+import androidx.compose.ui.test.hasScrollAction
+import androidx.compose.ui.test.hasText
+import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import local.salt.netease.ui.data.PreviewBridgeRepository
+import local.salt.netease.ui.data.BridgeRepository
+import local.salt.netease.audio.ManagedCacheDirectory
+import local.salt.netease.audio.ManagedCacheStatus
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -16,6 +24,53 @@ import org.robolectric.annotation.Config
 @Config(sdk = [34], qualifiers = "w360dp-h800dp")
 class MineGroupedRenderTest {
     @get:Rule val compose = createComposeRule()
+
+    @Test fun cachePageDistinguishesSystemTotalFromEmptyAuthorizedAudio() {
+        val fake = PreviewBridgeRepository()
+        val snapshot = ManagedCacheStatus(ManagedCacheDirectory.Location.INTERNAL,
+            ManagedCacheDirectory.Location.INTERNAL, "/cache/authorized_audio", "/cache/authorized_audio",
+            null, 0L, 0L, false, null, 140L * 1024 * 1024)
+        var coverClears = 0
+        var audioClears = 0
+        compose.setContent {
+            BridgeApp(object : BridgeRepository by fake {
+                override suspend fun managedCacheStatus() = snapshot
+                override suspend fun coverCacheUsage() = 118L * 1024 * 1024
+                override suspend fun clearCoverCache() { coverClears++ }
+                override suspend fun clearCache(): Long { audioClears++; return 0L }
+            }, darkTheme = false)
+        }
+        compose.onNodeWithText("我的").performClick()
+        compose.onNodeWithText("播放与缓存").performClick()
+        compose.onNodeWithText("缓存管理").performClick()
+        compose.waitForIdle()
+        compose.onNodeWithText("Android 系统统计").assertIsDisplayed()
+        compose.onNodeWithText("140.0 MiB").assertIsDisplayed()
+        compose.onNodeWithText("授权音频缓存（可管理部分）").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("清理封面图片缓存"))
+        compose.onNodeWithText("清理封面图片缓存").assertIsDisplayed()
+        compose.onNodeWithText("清理封面图片缓存").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        // Check the confirmation semantics separately from the device window/touch geometry.
+        compose.onNodeWithText("清理封面图片缓存？").assertExists()
+        org.junit.Assert.assertEquals(0, coverClears)
+        compose.onNodeWithText("确认清理封面").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(1, coverClears)
+        org.junit.Assert.assertEquals(0, audioClears)
+    }
+
+    @Test fun backgroundGuideCanBeOpenedAndDismissed() {
+        compose.setContent { BridgeApp(PreviewBridgeRepository(), darkTheme = false) }
+        compose.onNodeWithText("我的").performClick()
+        compose.onNodeWithText("播放与缓存").performClick()
+        compose.onNodeWithText("后台播放设置").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("打开本应用设置").assertExists()
+        compose.onNodeWithText("稍后设置").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("打开本应用设置").assertDoesNotExist()
+    }
 
     @Test fun accountAndListeningReportAreGroupedAndReturnToLoginHome() {
         compose.setContent { BridgeApp(PreviewBridgeRepository(), darkTheme = false) }

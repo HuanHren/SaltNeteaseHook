@@ -128,6 +128,12 @@ interface BridgeRepository {
     fun writeUiSettings(settings: UiSettings)
     suspend fun clearCache(): Long
     suspend fun cacheUsage(): Long
+    suspend fun coverCacheUsage(): Long = -1L
+    suspend fun clearCoverCache(): Unit = throw UnsupportedOperationException("封面缓存暂不可用")
+    /** Null only in legacy/test facades without the managed cache service. */
+    suspend fun managedCacheStatus(): local.salt.netease.audio.ManagedCacheStatus? = null
+    suspend fun selectCacheLocation(location: local.salt.netease.audio.ManagedCacheDirectory.Location):
+            local.salt.netease.audio.ManagedCacheStatus = throw UnsupportedOperationException("缓存位置选择暂不可用")
 
     suspend fun playQueue(songs: List<SongUi>, startIndex: Int)
     fun openSaltPlayer()

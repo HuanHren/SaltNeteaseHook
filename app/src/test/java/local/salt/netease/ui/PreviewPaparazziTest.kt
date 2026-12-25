@@ -147,6 +147,7 @@ class PreviewPaparazziTest {
                     onLogout = {},
                     onQuality = {},
                     onClearCache = {},
+                    onClearCoverCache = {},
                     onGlass = {},
                     onReduceMotion = {},
                     onPlaybackReporting = {},

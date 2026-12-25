@@ -57,10 +57,8 @@ class MineViewModel(
                 )
             }
         }
+        refreshCache()
         viewModelScope.launch {
-            mutableState.value = mutableState.value.copy(
-                cacheBytes = runCatching { repository.cacheUsage() }.getOrDefault(0L),
-            )
             val hadAccount = mutableState.value.account != null
             val result = runCatching { repository.refreshAccount() }
             if (hadAccount) {
@@ -200,17 +198,56 @@ class MineViewModel(
         }
     }
 
-    fun clearCache() {
+    fun refreshCache() = cacheOperation()
+
+    fun clearCache() = cacheOperation {
+        val released = repository.clearCache()
+        "已清理 ${formatBytes(released)} 授权音频缓存"
+    }
+
+    fun clearCoverCache() = cacheOperation {
+        repository.clearCoverCache()
+        "已请求清理封面图片缓存；正在读取的条目将在释放后清除，容量以刷新为准"
+    }
+
+    fun selectCacheLocation(location: local.salt.netease.audio.ManagedCacheDirectory.Location) = cacheOperation {
+        val snapshot = repository.selectCacheLocation(location)
+        mutableState.value = mutableState.value.copy(managedCache = snapshot, cacheBytes = snapshot.currentBytes)
+        if (snapshot.selectedLocation == snapshot.activeLocation) "已保存缓存位置"
+        else "已保存。模块进程下次启动时生效，不会移动当前缓存"
+    }
+
+    private fun cacheOperation(action: (suspend () -> String)? = null) {
+        if (mutableState.value.cacheUpdating) return
+        mutableState.value = mutableState.value.copy(cacheUpdating = true,
+            cacheMessage = if (action == null) mutableState.value.cacheMessage else null, cacheError = null)
         viewModelScope.launch {
-            val result = runCatching { repository.clearCache() }
-            val usage = runCatching { repository.cacheUsage() }.getOrDefault(0L)
-            mutableState.value = mutableState.value.copy(
-                cacheBytes = usage,
-                diagnostics = listOf(
-                    result.exceptionOrNull()?.let { "缓存清理失败：${ErrorMapper.message(it)}" }
-                        ?: "已清理 ${formatBytes(result.getOrDefault(0L))} 缓存",
-                ),
-            )
+            try {
+                val actionResult = runCatching { action?.invoke() }
+                ensureActive()
+                val status = runCatching {
+                    val snapshot = repository.managedCacheStatus()
+                    snapshot to (snapshot?.currentBytes ?: repository.cacheUsage())
+                }
+                ensureActive()
+                val coverBytes = runCatching { repository.coverCacheUsage() }.getOrDefault(-1L)
+                ensureActive()
+                val latest = status.getOrNull()
+                mutableState.value = mutableState.value.copy(
+                    managedCache = latest?.first,
+                    cacheBytes = latest?.second ?: -1L,
+                    coverCacheBytes = coverBytes,
+                    cacheMessage = actionResult.getOrNull() ?: if (action == null) mutableState.value.cacheMessage else null,
+                    cacheError = (actionResult.exceptionOrNull() ?: status.exceptionOrNull())?.let {
+                        when (it) {
+                            is local.salt.netease.audio.CacheManagementException -> it.message
+                            else -> "缓存操作未完成，请检查应用存储后重试"
+                        }
+                    },
+                )
+            } finally {
+                mutableState.value = mutableState.value.copy(cacheUpdating = false)
+            }
         }
     }
 

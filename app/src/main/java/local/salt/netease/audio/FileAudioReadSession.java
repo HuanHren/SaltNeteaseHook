@@ -36,11 +36,21 @@ public final class FileAudioReadSession implements AudioReadSession {
             return -1;
         }
         int wanted = (int) Math.min((long) count, length - position);
-        int read = channel.read(ByteBuffer.wrap(buffer, offset, wanted), position);
-        if (read < 0) {
-            throw new IOException("Validated cache file was truncated while open");
+        ByteBuffer target = ByteBuffer.wrap(buffer, offset, wanted);
+        int total = 0;
+        int emptyReads = 0;
+        while (target.hasRemaining()) {
+            token.throwIfCancelled();
+            int read = channel.read(target, position + total);
+            if (read < 0) throw new IOException("Validated cache file was truncated while open");
+            if (read == 0) {
+                if (++emptyReads >= 3) throw new IOException("Validated cache file made no read progress");
+                continue;
+            }
+            emptyReads = 0;
+            total += read;
         }
-        return read;
+        return total;
     }
 
     @Override

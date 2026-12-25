@@ -132,6 +132,18 @@ public class AccountSession(public val store: SessionStore) {
         }
     }
 
+    /** Clear an explicitly rejected session only if no concurrent login, refresh or cookie
+     * update replaced its credentials. Never expose credentials in public session identity. */
+    internal suspend fun clearLocalIfUnchanged(token: SessionToken): Boolean {
+        initialize()
+        return mutex.withLock {
+            if (current.generation != token.generation || current.accountId != token.accountId ||
+                current.cookies != token.cookies) return@withLock false
+            saveLocked(StoredSession(generation = current.generation + 1))
+            true
+        }
+    }
+
     public suspend fun clearLocal() {
         initialize()
         mutex.withLock {

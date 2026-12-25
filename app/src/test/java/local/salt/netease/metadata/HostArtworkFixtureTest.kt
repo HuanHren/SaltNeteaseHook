@@ -28,6 +28,6 @@ class HostArtworkFixtureTest {
 
     @Test fun emptyAndOversizedImagesAreRejectedBeforeDecoding() {
         assertNull(HostMetadataBridge.encodeArtworkForHost(byteArrayOf()))
-        assertNull(HostMetadataBridge.encodeArtworkForHost(ByteArray(2 * 1024 * 1024 + 1)))
+        assertNull(HostMetadataBridge.encodeArtworkForHost(ByteArray(HostMetadataBridge.MAX_ART_SOURCE_BYTES + 1)))
     }
 }

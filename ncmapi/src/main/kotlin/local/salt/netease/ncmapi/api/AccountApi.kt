@@ -130,13 +130,30 @@ public class AccountApi internal constructor(
         return profile
     }
 
+    /** Profile refresh used by the module UI. Explicit service authentication rejection
+     * invalidates only the exact rejected credentials; concurrent renewals are preserved. */
+    public suspend fun refreshProfile(): UserProfile {
+        val token = sessions.token()
+        return try {
+            profile()
+        } catch (error: NcmException) {
+            if (error.kind == NcmException.Kind.AUTHENTICATION) sessions.clearLocalIfUnchanged(token)
+            throw error
+        }
+    }
+
     /** Explicit refresh of the existing session; no credential acquisition or fallback. */
     public suspend fun refreshSession(): UserProfile {
         val token = sessions.token()
-        transport.request(NcmRequest("/api/login/token/refresh",
-            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI, maxRetries = 0))
-        sessions.ensureCurrent(token)
-        return profile().also { sessions.ensureCurrent(token) }
+        try {
+            transport.request(NcmRequest("/api/login/token/refresh",
+                crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI, maxRetries = 0))
+            sessions.ensureCurrent(token)
+            return refreshProfile().also { sessions.ensureCurrent(token) }
+        } catch (error: NcmException) {
+            if (error.kind == NcmException.Kind.AUTHENTICATION) sessions.clearLocalIfUnchanged(token)
+            throw error
+        }
     }
 
     public suspend fun level(): local.salt.netease.ncmapi.model.AccountLevel {

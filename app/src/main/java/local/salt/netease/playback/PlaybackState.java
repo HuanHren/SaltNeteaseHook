@@ -16,5 +16,8 @@ public enum PlaybackState {
     COMPLETED,
     FAILED,
     CANCELLED,
-    TIMEOUT
+    TIMEOUT,
+    /** Host control/clock reports playing while host output flag is not active.
+     * Appended so the existing integer IPC values are unchanged. */
+    OUTPUT_UNCONFIRMED
 }

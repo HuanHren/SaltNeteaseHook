@@ -67,6 +67,8 @@ public final class AudioDownloader {
         throw new HttpStatusException(status, "Unexpected audio HTTP status " + status);
     }
 
+    boolean hasInFlightDownloads() { return downloads.hasInFlight(); }
+
     public void close() {
         downloads.close();
     }

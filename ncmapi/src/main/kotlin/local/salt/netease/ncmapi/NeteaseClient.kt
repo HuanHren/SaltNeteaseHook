@@ -41,7 +41,7 @@ public class NeteaseClient internal constructor(
     public val playlists: PlaylistApi = PlaylistApi(transport, songs)
     public val lyric: LyricApi = LyricApi(transport)
     public val userActions: UserActionApi = UserActionApi(transport, playbackReportGateway)
-    public val audio: AudioApi = AudioApi(transport)
+    public val audio: AudioApi = AudioApi(transport, session)
 
     override fun close() = transport.close()
 

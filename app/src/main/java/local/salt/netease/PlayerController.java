@@ -356,6 +356,11 @@ final class PlayerController {
                 nativePlaying = false;
                 message = "椒盐原生已暂停";
                 break;
+            case OUTPUT_UNCONFIRMED:
+                nativeActive = true;
+                nativePlaying = true; // native toggle still pauses the running controller
+                message = receipt.getReason().isEmpty() ? "椒盐音频输出未确认" : receipt.getReason();
+                break;
             case BUFFERING:
                 nativeActive = true;
                 nativePlaying = false;

@@ -86,6 +86,8 @@ fun NowPlayingBar(
                         Text(
                             text = when {
                                 state.stage == PlaybackState.FAILED -> state.message ?: "交接失败"
+                                state.stage == PlaybackState.OUTPUT_UNCONFIRMED -> state.message ?: "音频输出未确认"
+                                state.stage == PlaybackState.BUFFERING -> "正在缓冲"
                                 state.artists != null -> state.artists
                                 state.acceptedCount > 0 -> "已提交 ${state.acceptedCount} 首 · 等待真实播放状态"
                                 else -> state.message ?: "等待椒盐确认"
@@ -98,8 +100,8 @@ fun NowPlayingBar(
                     }
                     PlaybackIconButton(BridgeIcon.Previous, "上一首", onPrevious)
                     PlaybackIconButton(
-                        if (state.playing) BridgeIcon.Pause else BridgeIcon.Play,
-                        if (state.playing) "暂停" else "播放",
+                        if (state.playing || state.stage == PlaybackState.OUTPUT_UNCONFIRMED) BridgeIcon.Pause else BridgeIcon.Play,
+                        if (state.playing || state.stage == PlaybackState.OUTPUT_UNCONFIRMED) "暂停" else "播放",
                         onToggle,
                     )
                     PlaybackIconButton(BridgeIcon.Next, "下一首", onNext)

@@ -27,6 +27,11 @@ public final class CachingAudioSourceResolver implements AudioSourceResolver, Au
     }
 
     @Override
+    public void requireCurrentAccount(String accountKey) throws Exception {
+        delegate.requireCurrentAccount(accountKey);
+    }
+
+    @Override
     public AudioGrant resolve(String accountId, long songId,
                               AudioSourceInfo.Level requestedLevel,
                               CancellationToken token) throws Exception {
@@ -34,24 +39,30 @@ public final class CachingAudioSourceResolver implements AudioSourceResolver, Au
                 || requestedLevel == null || token == null) {
             throw new IllegalArgumentException("Invalid audio resolution request");
         }
+        requireCurrentAccount(accountId);
         AudioGrantKey key = new AudioGrantKey(accountId, songId, requestedLevel);
         AudioGrant cached = metadata.get(key);
         if (isUsable(cached, key)) {
+            requireCurrentAccount(accountId);
             return cached;
         }
         // Do not evict after a stale read: another refresh may have already installed
         // a newer grant. The single-flight loader checks the cache again atomically
         // with respect to its other loaders; an expired value is never returned.
-        return refreshes.call(key, sharedToken -> {
+        AudioGrant result = refreshes.call(key, sharedToken -> {
+            requireCurrentAccount(accountId);
             AudioGrant recent = metadata.get(key);
             if (isUsable(recent, key)) {
                 return recent;
             }
             AudioGrant fresh = delegate.resolve(accountId, songId, requestedLevel, sharedToken);
             validate(fresh, key);
+            requireCurrentAccount(accountId);
             metadata.put(key, fresh);
             return fresh;
         }, token);
+        requireCurrentAccount(accountId);
+        return result;
     }
 
     public AudioGrant refresh(String accountId, long songId,

@@ -79,7 +79,7 @@ def main():
 
     def field(owner, name, kind=None, static=False):
         nonlocal checks
-        target = p[name]
+        target = p.get(name, name)
         fields = [f for f in cls(owner).get_fields() if f.get_name() == target]
         require(len(fields) == 1, f'missing or ambiguous field: {owner}.{target}')
         f = fields[0]
@@ -110,6 +110,12 @@ def main():
     queuepub = method('QUEUE_CLASS', 'QUEUE_PUBLICATION', '()V')
     method('MEDIA_SESSION_CLASS', 'MEDIA_SESSION_PUBLICATION', '(Landroid/support/v4/media/session/PlaybackStateCompat;)V')
     active = method('OUTPUT_CLASS', 'OUTPUT_ACTIVE', '()Z')
+    direct_engine = method('OUTPUT_CLASS', '\u0787', '()Landroidx/media3/hf2;')
+    direct_gain = method('OUTPUT_CLASS', '\u0789', '()F', True)
+    field('OUTPUT_CLASS', '\u0781', 'Landroid/media/MediaPlayer;', True)
+    for member in (direct_engine, direct_gain, next(f for f in cls('OUTPUT_CLASS').get_fields() if f.get_name() == '\u0781')):
+        require('public' in member.get_access_flags_string().split(), 'Optional direct diagnostic member is not public')
+        checks += 1
     method('HOST_SONG_CLASS', 'getId', '()Ljava/lang/String;')
     ctor = '(Ljava/lang/String;IIJLjava/lang/String;Ljava/lang/String;Ljava/lang/String;JJ' \
            'Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;Ljava/lang/String;IIJJIII' \
@@ -135,7 +141,11 @@ def main():
     require(p['PLAYING_FLOW'] in instructions(pub), 'Playback publication does not reference playing state')
     require(descriptor(p['QUEUE_STATE_CLASS']) in instructions(queuepub), 'Queue publication does not construct queue state')
     require('BASS_ChannelIsActive' in instructions(active) and 'isPlaying()Z' in instructions(active), 'Output method no longer measures playback')
-    checks += 3
+    require('Landroidx/media3/hf2;' in instructions(direct_engine), 'Missing verified output engine enum')
+    require('\u052f()I' in instructions(direct_gain), 'Configured gain no longer reads host setting')
+    engine_labels = instructions(method('androidx.media3.hf2', '<clinit>', '()V', True))
+    require('"DIRECT"' in engine_labels, 'Direct output enum label missing')
+    checks += 6
     service = instructions(method('com.salt.music.service.MusicService', 'onStartCommand',
                                   '(Landroid/content/Intent;II)I'))
     for action in ('com.salt.music.play_or_pause', 'com.salt.music.next',

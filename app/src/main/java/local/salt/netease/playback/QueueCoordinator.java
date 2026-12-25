@@ -279,7 +279,9 @@ public final class QueueCoordinator {
                 lastSequence = receipt.getSequence();
                 if ((receipt.getState() == PlaybackState.PLAYBACK_CONFIRMED
                         || receipt.getState() == PlaybackState.PLAYING
-                        || receipt.getState() == PlaybackState.PAUSED)
+                        || receipt.getState() == PlaybackState.PAUSED
+                        || receipt.getState() == PlaybackState.OUTPUT_UNCONFIRMED
+                        || receipt.getState() == PlaybackState.BUFFERING)
                         && !queueConfirmed) {
                     pendingPlayback = receipt;
                     return;

@@ -8,6 +8,7 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import local.salt.netease.metadata.HostMetadataBridge;
+import local.salt.netease.diagnostics.PlaybackDiagnostics;
 import android.os.ParcelFileDescriptor;
 import android.provider.OpenableColumns;
 import android.os.storage.StorageManager;
@@ -45,21 +46,32 @@ public final class AudioContentProvider extends ContentProvider {
                 if (opened.getCompleteFile() == null) {
                     throw new IOException("API 24/25 requires a validated complete cache file");
                 }
-                ParcelFileDescriptor result = ParcelFileDescriptor.open(opened.getCompleteFile(),
-                        ParcelFileDescriptor.MODE_READ_ONLY);
-                opened.close();
-                return result;
+                final AudioProviderRuntime.OpenedAudio descriptorSession = opened;
+                // Keep this cache file leased until Salt closes the actual descriptor.
+                ParcelFileDescriptor legacy = ParcelFileDescriptor.open(opened.getCompleteFile(),
+                        ParcelFileDescriptor.MODE_READ_ONLY, runtime.getCallbackHandler(), error -> {
+                            try { descriptorSession.close(); } catch (IOException ignored) {}
+                            PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
+                                    0L, "state=released mode=legacy");
+                        });
+                PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
+                        0L, "state=opened mode=legacy");
+                return legacy;
             }
             StorageManager storage = (StorageManager) getContext().getSystemService(
                     android.content.Context.STORAGE_SERVICE);
             if (storage == null) {
                 throw new IOException("StorageManager is unavailable");
             }
+            final String accountKey = opened.getGrant().getAccountId();
             ParcelFileDescriptor result = storage.openProxyFileDescriptor(
                     ParcelFileDescriptor.MODE_READ_ONLY,
-                    new AuthorizedProxyFileDescriptorCallback(opened.getSession()),
+                    new AuthorizedProxyFileDescriptorCallback(opened.getSession(),
+                            () -> runtime.requireCurrentAccount(accountKey)),
                     runtime.getCallbackHandler());
             Log.i(TAG, "Authorized audio proxy opened");
+            PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
+                    0L, "state=opened mode=proxy");
             return result;
         } catch (Exception error) {
             cancellation.cancel();
@@ -69,11 +81,7 @@ public final class AudioContentProvider extends ContentProvider {
                 } catch (IOException ignored) {
                 }
             }
-            Log.w(TAG, "Authorized audio open failed: " + error.getClass().getSimpleName());
-            String message = error.getMessage();
-            FileNotFoundException result = new FileNotFoundException(message);
-            result.initCause(error);
-            throw result;
+            throw safeOpenFailure(error);
         }
     }
 
@@ -91,10 +99,36 @@ public final class AudioContentProvider extends ContentProvider {
             cursor.addRow(new Object[]{name, size});
             return cursor;
         } catch (Exception error) {
-            Log.w(TAG, "Authorized audio inspection failed: "
-                    + error.getClass().getSimpleName());
-            throw new IllegalStateException("Cannot inspect authorized audio", error);
+            throw safeInspectionFailure(error);
         }
+    }
+
+    /** Keep exception messages and original causes out of cross-app Binder errors. */
+    static FileNotFoundException safeOpenFailure(Exception error) {
+        return new FileNotFoundException(logFailure("Authorized audio open failed", error));
+    }
+
+    static IllegalStateException safeInspectionFailure(Exception error) {
+        return new IllegalStateException(logFailure("Authorized audio inspection failed", error));
+    }
+
+    private static String logFailure(String operation, Exception error) {
+        String category = error.getClass().getSimpleName();
+        Throwable current = error;
+        for (int depth = 0; current != null && depth < 5; depth++) {
+            if (current instanceof HttpStatusException) {
+                category += " HTTP " + ((HttpStatusException) current).getStatusCode();
+                break;
+            }
+            current = current.getCause();
+        }
+        String message = operation + ": " + category;
+        Log.w(TAG, message);
+        local.salt.netease.diagnostics.PlaybackDiagnostics.record(null, null,
+                local.salt.netease.diagnostics.PlaybackDiagnostics.Stage.AUDIO_RANGE_READ,
+                local.salt.netease.diagnostics.PlaybackDiagnostics.Outcome.FAILED,
+                0L, message, null);
+        return message;
     }
 
     @Override

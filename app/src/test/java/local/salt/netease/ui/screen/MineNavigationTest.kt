@@ -21,7 +21,7 @@ class MineNavigationTest {
     }
 
     @Test fun generalSettingsSurviveAccountChange() {
-        for (page in listOf(MinePage.PLAYBACK, MinePage.APPEARANCE, MinePage.CONNECTION)) {
+        for (page in listOf(MinePage.PLAYBACK, MinePage.CACHE, MinePage.APPEARANCE, MinePage.CONNECTION)) {
             val route = MineRoute(page)
             assertEquals(route, route.validFor(42L))
             assertEquals(route, route.validFor(null))
@@ -30,5 +30,10 @@ class MineNavigationTest {
 
     @Test fun incompleteRestoredReportReturnsToPicker() {
         assertEquals(MineRoute(MinePage.REPORTS, 42L), MineRoute(MinePage.REPORT, 42L).validFor(42L))
+    }
+
+    @Test fun cacheDetailsReturnToPlaybackBeforeHome() {
+        assertEquals(MineRoute(MinePage.PLAYBACK), MineRoute(MinePage.CACHE).back())
+        assertEquals(MineRoute(), MineRoute(MinePage.CACHE).back().back())
     }
 }

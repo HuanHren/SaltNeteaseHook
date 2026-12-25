@@ -61,6 +61,8 @@ public final class HostRecoveryController {
     private PlaybackState lastPlaybackState;
     private String lastPlaybackEntryId;
     private long lastPlaybackPositionMs = -1L;
+    private String lastPlaybackReason = "";
+    private String lastOutputCondition;
     private boolean outputConfirmed;
     private boolean closed;
     private long requestStartedNs;
@@ -106,6 +108,8 @@ public final class HostRecoveryController {
         lastPlaybackState = null;
         lastPlaybackEntryId = null;
         lastPlaybackPositionMs = -1L;
+        lastPlaybackReason = "";
+        lastOutputCondition = null;
         outputConfirmed = false;
         requestStartedNs = System.nanoTime();
         capabilitiesMarked = false;
@@ -146,6 +150,16 @@ public final class HostRecoveryController {
 
     public void onHostPlaybackChanged() {
         onHostQueueChanged();
+    }
+
+    public boolean isOutputUnconfirmed() {
+        return canObserve() && lastPlaybackState == PlaybackState.OUTPUT_UNCONFIRMED;
+    }
+
+    public boolean observeOutputIfUnconfirmed() {
+        if (!isOutputUnconfirmed()) return false;
+        observeHostState();
+        return canObserve() && lastPlaybackState == PlaybackState.OUTPUT_UNCONFIRMED;
     }
 
     public void onHostServiceStarted() {
@@ -307,6 +321,22 @@ public final class HostRecoveryController {
                     PlaybackDiagnostics.Stage.CURRENT_SONG_CONFIRMED, elapsedMs(),
                     "activeEntryMatches=true");
         }
+        if (activeSongId.equals(state.publishedSongId)) {
+            String condition = "controllerPlaying=" + state.controllerPlaying
+                    + " outputActive=" + state.outputActive
+                    + " buffering=" + state.buffering;
+            if (!condition.equals(lastOutputCondition)) {
+                lastOutputCondition = condition;
+                boolean advanced = entryId.equals(lastPlaybackEntryId)
+                        && lastPlaybackPositionMs >= 0L && state.positionMs > lastPlaybackPositionMs;
+                PlaybackDiagnostics.record(activeSnapshot.getRequestId(), entryId,
+                        PlaybackDiagnostics.Stage.HOST_OUTPUT_OBSERVED,
+                        !state.outputActive && state.controllerPlaying
+                                ? PlaybackDiagnostics.Outcome.SKIPPED : PlaybackDiagnostics.Outcome.SUCCESS,
+                        elapsedMs(), condition + " positionMs=" + state.positionMs
+                                + " playheadAdvanced=" + advanced, null);
+            }
+        }
         if (state.buffering) {
             emitPlaybackOnce(PlaybackState.BUFFERING, entryId, state.positionMs);
         } else if (state.controllerPlaying && state.outputActive
@@ -322,7 +352,14 @@ public final class HostRecoveryController {
                         "outputActive=true");
             }
             emitPlaybackOnce(PlaybackState.PLAYING, entryId, state.positionMs);
-        } else if (!state.controllerPlaying && outputConfirmed) {
+        } else if (state.controllerPlaying && !state.outputActive
+                && activeSongId.equals(state.publishedSongId)) {
+            // A running playhead and the host output flag are independent; neither
+            // proves audible sound, and this is not a confirmed network buffer event.
+            emitPlaybackOnce(PlaybackState.OUTPUT_UNCONFIRMED, entryId, state.positionMs,
+                    "宿主播放中，音频输出未确认");
+        } else if (!state.controllerPlaying && (outputConfirmed || lastPlaybackState == PlaybackState.BUFFERING
+                || lastPlaybackState == PlaybackState.OUTPUT_UNCONFIRMED)) {
             emitPlaybackOnce(PlaybackState.PAUSED, entryId, state.positionMs);
         }
     }
@@ -344,6 +381,9 @@ public final class HostRecoveryController {
         outputConfirmed = false;
         lastPlaybackState = null;
         lastPlaybackEntryId = null;
+        lastPlaybackPositionMs = -1L;
+        lastPlaybackReason = "";
+        lastOutputCondition = null;
     }
 
     private boolean queueMatches(List<String> actualIds) {
@@ -369,14 +409,19 @@ public final class HostRecoveryController {
     }
 
     private void emitPlaybackOnce(PlaybackState state, String entryId, long positionMs) {
+        emitPlaybackOnce(state, entryId, positionMs, "");
+    }
+
+    private void emitPlaybackOnce(PlaybackState state, String entryId, long positionMs, String reason) {
         if (state == lastPlaybackState && entryId.equals(lastPlaybackEntryId)
-                && positionMs == lastPlaybackPositionMs) {
+                && positionMs == lastPlaybackPositionMs && reason.equals(lastPlaybackReason)) {
             return;
         }
         lastPlaybackState = state;
         lastPlaybackEntryId = entryId;
         lastPlaybackPositionMs = positionMs;
-        emit(state, entryId, positionMs);
+        lastPlaybackReason = reason;
+        if (canObserve()) emitReceipt(state, entryId, positionMs, reason);
     }
 
     private void emitFailure(String reason) {
