@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
 import local.salt.netease.ncmapi.error.NcmException
+import local.salt.netease.ncmapi.internal.int
+import local.salt.netease.ncmapi.internal.long
 import local.salt.netease.ncmapi.internal.obj
 import local.salt.netease.ncmapi.internal.profileFrom
 import local.salt.netease.ncmapi.internal.string
@@ -126,6 +128,43 @@ public class AccountApi internal constructor(
         }
         sessions.bindAccount(token, profile.accountId)
         return profile
+    }
+
+    /** Explicit refresh of the existing session; no credential acquisition or fallback. */
+    public suspend fun refreshSession(): UserProfile {
+        val token = sessions.token()
+        transport.request(NcmRequest("/api/login/token/refresh",
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI, maxRetries = 0))
+        sessions.ensureCurrent(token)
+        return profile().also { sessions.ensureCurrent(token) }
+    }
+
+    public suspend fun level(): local.salt.netease.ncmapi.model.AccountLevel {
+        val token = sessions.token()
+        val root = transport.request(NcmRequest("/weapi/user/level", maxRetries = 0)).body
+        sessions.ensureCurrent(token)
+        val data = root.obj("data")
+            ?: throw NcmException(NcmException.Kind.DECODE, "The account level response omitted data")
+        return local.salt.netease.ncmapi.model.AccountLevel(
+            data.int("level"), data.long("nowLoginCount"), data.long("nowPlayCount"))
+    }
+
+    /** Read only: categories/levels reported by the current authenticated account. */
+    public suspend fun vipDetails(scope: local.salt.netease.ncmapi.session.SessionInfo): local.salt.netease.ncmapi.model.VipDetails {
+        require(scope.loggedIn && scope.accountId != null && scope.accountId > 0)
+        val data = transport.request(NcmRequest("/weapi/music-vip-membership/front/vip/info",
+            mapOf("userId" to scope.accountId.toString()), maxRetries = 0,
+            expectedAccountId = scope.accountId, expectedGeneration = scope.generation,
+        )).body.obj("data") ?: throw NcmException(NcmException.Kind.DECODE, "VIP response omitted data")
+        val memberships = listOf("associator" to "associator", "familyVip" to "familyVip",
+            "musicPackage" to "musicPackage", "redplus" to "redplus").mapNotNull { (field, category) ->
+            val value = data.obj(field) ?: return@mapNotNull null
+            val level = value.int("vipLevel")
+            val code = value.int("vipCode")
+            if (level == null && code == null) return@mapNotNull null
+            local.salt.netease.ncmapi.model.VipMembership(category, level, code)
+        }
+        return local.salt.netease.ncmapi.model.VipDetails(data.int("redVipLevel"), memberships)
     }
 
     public suspend fun logout() {

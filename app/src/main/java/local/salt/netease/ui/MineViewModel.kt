@@ -7,6 +7,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
@@ -21,6 +22,9 @@ class MineViewModel(
     private val mutableState = MutableStateFlow(MineUiState())
     val state: StateFlow<MineUiState> = mutableState.asStateFlow()
     private var qrJob: Job? = null
+    private var reportRequest = 0L
+    private var accountRequest = 0L
+    private var vipRequest = 0L
 
     init {
         val settings = repository.uiSettings()
@@ -33,9 +37,22 @@ class MineViewModel(
         )
         refreshDiagnostics()
         viewModelScope.launch {
-            repository.account.collect { account ->
+            var previousSession = repository.accountSessions.value
+            repository.account.combine(repository.accountSessions) { account, session -> account to session }
+                .collect { (account, session) ->
+                val changed = mutableState.value.account?.userId != account?.userId || previousSession != session
+                previousSession = session
+                if (changed) { reportRequest++; accountRequest++; vipRequest++ }
                 mutableState.value = mutableState.value.copy(
                     account = account,
+                    accountLevel = if (changed) null else mutableState.value.accountLevel,
+                    vipDetails = if (changed) null else mutableState.value.vipDetails,
+                    vipLoading = if (changed) false else mutableState.value.vipLoading,
+                    vipError = if (changed) null else mutableState.value.vipError,
+                    accountLoading = if (changed) false else mutableState.value.accountLoading,
+                    report = if (changed) null else mutableState.value.report,
+                    reportLoading = if (changed) false else mutableState.value.reportLoading,
+                    reportError = if (changed) null else mutableState.value.reportError,
                     playbackReportingEnabled = repository.playbackReportingEnabled(),
                 )
             }
@@ -51,6 +68,45 @@ class MineViewModel(
                     accountError = result.exceptionOrNull()?.let(ErrorMapper::message),
                 )
             }
+        }
+    }
+
+    fun refreshSession() {
+        val user = mutableState.value.account?.userId ?: return
+        if (mutableState.value.accountLoading) return
+        val request = ++accountRequest
+        mutableState.value = mutableState.value.copy(accountLoading = true, accountError = null)
+        viewModelScope.launch {
+            val result = runCatching { repository.renewAccount(); repository.accountLevel() }
+            if (request != accountRequest || repository.account.value?.userId != user) return@launch
+            mutableState.value = mutableState.value.copy(accountLoading = false,
+                accountLevel = result.getOrNull(), accountError = result.exceptionOrNull()?.let(ErrorMapper::message))
+        }
+    }
+
+    fun loadVipDetails() {
+        val user = repository.account.value?.userId ?: return
+        val session = repository.accountSessions.value
+        val request = ++vipRequest
+        mutableState.value = mutableState.value.copy(vipLoading = true, vipDetails = null, vipError = null)
+        viewModelScope.launch {
+            val result = runCatching { repository.vipDetails() }
+            if (request != vipRequest || repository.account.value?.userId != user || repository.accountSessions.value != session) return@launch
+            mutableState.value = mutableState.value.copy(vipLoading = false,
+                vipDetails = result.getOrNull(), vipError = result.exceptionOrNull()?.let(ErrorMapper::message))
+        }
+    }
+
+    fun loadListeningReport(period: local.salt.netease.ncmapi.model.ListeningPeriod) {
+        val user = repository.account.value?.userId ?: return
+        val session = repository.accountSessions.value
+        val request = ++reportRequest
+        mutableState.value = mutableState.value.copy(reportLoading = true, report = null, reportError = null)
+        viewModelScope.launch {
+            val result = runCatching { repository.listeningReport(period) }
+            if (request != reportRequest || repository.account.value?.userId != user || repository.accountSessions.value != session) return@launch
+            mutableState.value = mutableState.value.copy(reportLoading = false,
+                report = result.getOrNull(), reportError = result.exceptionOrNull()?.let(ErrorMapper::message))
         }
     }
 
@@ -114,12 +170,14 @@ class MineViewModel(
     }
 
     fun logout() {
+        accountRequest++; reportRequest++; vipRequest++
         qrJob?.cancel()
         viewModelScope.launch {
             val result = runCatching { repository.logout() }
             mutableState.value = mutableState.value.copy(
                 qrLogin = QrLoginUiState(),
                 playbackReportingEnabled = false,
+                accountLoading = false, accountLevel = null, vipDetails = null, vipLoading = false, vipError = null, report = null, reportLoading = false, reportError = null,
                 accountError = result.exceptionOrNull()?.let(ErrorMapper::message)
             )
         }

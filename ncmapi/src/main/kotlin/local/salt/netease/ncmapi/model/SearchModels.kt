@@ -66,3 +66,10 @@ public data class SearchHistoryEntry(
     val keyword: String,
     val updatedAtEpochMs: Long,
 )
+
+public data class SearchMatch(
+    val songs: List<Song> = emptyList(),
+    val albums: List<Album> = emptyList(),
+    val artists: List<Artist> = emptyList(),
+    val playlists: List<PlaylistBrief> = emptyList(),
+)

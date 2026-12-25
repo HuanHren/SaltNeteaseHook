@@ -263,7 +263,10 @@ fun BridgeScaffold(
                             onBatchRemove = { songs ->
                                 library.removeSongs(key.removePrefix("playlist:").toLong(), songs)
                             },
+                            onEditField = library::updatePlaylistField,
+                            onCaptureAccountScope = library::captureAccountScope,
                             coverKey = "playlist:$playlistId",
+                            heartModeContent = { detail -> HeartModePanel(repository, detail) },
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
                             reduceMotion = reduceMotion,
@@ -273,7 +276,17 @@ fun BridgeScaffold(
                                 state = discoverState,
                                 onRefresh = discover::refresh,
                                 onRoam = discover::loadRoam,
+                                onRefreshDaily = discover::refreshDaily,
+                                onDislikeDaily = discover::dislikeDaily,
+                                onCaptureAccountScope = repository::captureAccountScope,
+                                onOpenDiscovery = discover::openDiscovery,
+                                onRoamingMode = discover::selectRoamingMode,
+                                onOpenAlbum = { albumId = it },
+                                onOpenArtist = { artistId = it },
+                                onLoadMoreDiscovery = discover::loadMoreDiscovery,
+                                onPlayRoam = { discoverState.roam?.songs?.let { discover.playFrom(it, 0) } },
                                 onPersonalFm = discover::loadPersonalFm,
+                                onTrashFm = discover::trashFmSong,
                                 onPlayPersonalFm = discover::playPersonalFm,
                                 onOpenDaily = { dailyDetail = true },
                                 onPlayDaily = discover::playDaily,
@@ -310,6 +323,11 @@ fun BridgeScaffold(
                                 onCreate = { createPlaylistVisible = true },
                                 onQuery = library::onQueryChange,
                                 onSort = library::setSort,
+                                onLoadCollection = library::loadCollection,
+                                onUpdateCollection = library::updateCollection,
+                                onCaptureAccountScope = library::captureAccountScope,
+                                onOpenArtist = { artistId = it },
+                                onOpenAlbum = { albumId = it },
                                 onSong = { song -> library.playFrom(listOf(song), 0) },
                                 onMore = { song, index ->
                                     openMenu(song, index, libraryState.recent)
@@ -329,6 +347,9 @@ fun BridgeScaffold(
                                 onReduceMotion = mine::setReduceMotion,
                                 onPlaybackReporting = mine::setPlaybackReporting,
                                 onDark = mine::setDarkTheme,
+                                onRefreshSession = mine::refreshSession,
+                                onVipDetails = mine::loadVipDetails,
+                                onListeningReport = mine::loadListeningReport,
                                 onOpenSalt = repository::openSaltPlayer,
                             )
                         }
@@ -418,7 +439,7 @@ fun BridgeScaffold(
             menuSong = null
         },
     )
-    SongInfoSheet(song = infoSong, onDismiss = { infoSong = null })
+    SongInfoSheet(song = infoSong, repository = repository, onDismiss = { infoSong = null })
     LyricPreviewSheet(song = lyricSong, repository = repository, onDismiss = { lyricSong = null })
     QualitySheet(
         current = mineState.quality,

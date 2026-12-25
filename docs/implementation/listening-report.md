@@ -1,0 +1,9 @@
+# Listening report field evidence
+The upstream MFC-Creations/NeteaseCloudMusicApi endpoint paths were inspected in source. Response shapes were additionally cross-checked against public response schemas:
+- Hana Music API typed modules: https://github.com/campanula-music/hana-music-api/tree/538220355f2e9e614196cee27ffb168c1de7aaaf/src/modules
+- Today's lastPlayTime is seconds, recent playTime milliseconds: https://github.com/InkCitrus/chuting/blob/aa5ba812e7c247a9de0b43938c8c878fecac1422/docs/API_FINDINGS.md
+- Week/month rank songItems IDs/counts: https://github.com/Ma-hiru/AiraMusic/blob/75b5106b25a5a1a53dba3560cee101da7325d6b4/packages/ui/src/types/netease/record.d.ts
+- Endpoint-specific units independently compared with actual client display: https://github.com/samuel0snow/MusicMirror/blob/2b79cd14f2acf9f2cc6a58b547cb352815bdf39d/docs/research/listening-duration-verification-2026-09-18.md. Realtime weekly/monthly minute totals include multiple media types; daily fields are explicit music/podcast/audiobook minutes; annual and cumulative duration seconds.
+- VIP schema: Hana Music API vip_info typed module. Display raw category keys and returned levels/codes only; no inference of benefit validity, expiry units, or entitlement to a protected recording.
+
+Fixtures are synthetic. No live account requests, privacy-sensitive source captures, or audio downloads were made. Missing or unrecognized schema remains unknown; no counts synthesized from track duration. The yearly summary field playNum is labeled service listening total, not assumed to mean unique songs. Annual per-song rankings and detailed historical period drill-down remain out of this slice. Today duration is shown only for explicit date matching the China service calendar; no substitute from a different period. No auto retries; on a failed optional duration request stop remaining calls and present already-returned rank only.

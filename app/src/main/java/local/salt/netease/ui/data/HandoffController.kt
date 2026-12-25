@@ -12,6 +12,7 @@ import local.salt.netease.audio.AudioProviderRuntime
 import local.salt.netease.audio.AudioRequest
 import local.salt.netease.model.Song
 import local.salt.netease.ncmapi.NeteaseClient
+import local.salt.netease.ncmapi.session.SessionInfo
 import local.salt.netease.ncmapi.model.AudioLevel
 import local.salt.netease.playback.PlaybackReceipt
 import local.salt.netease.playback.PlaybackRequest
@@ -29,9 +30,8 @@ import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.withContext
 
 /** Owns queue preparation in the module process; the host only receives a manifest. */
-class HandoffController private constructor(context: Context) {
+class HandoffController private constructor(context: Context, private val client: NeteaseClient) {
     private val appContext = context.applicationContext
-    private val client = NeteaseClient.create(appContext)
     private val audioRuntime = AudioProviderRuntime.get(appContext)
     private val adapter = RemoteHostAdapter(appContext)
     private val preferences: SharedPreferences = appContext.getSharedPreferences(
@@ -111,17 +111,21 @@ class HandoffController private constructor(context: Context) {
 
     val capabilities get() = adapter.getCapabilities()
 
-    suspend fun playQueue(songs: List<SongUi>, startIndex: Int) {
+    suspend fun playQueue(songs: List<SongUi>, startIndex: Int, expected: SessionInfo) {
         require(songs.isNotEmpty() && startIndex in songs.indices)
-        withContext(Dispatchers.IO) { client.session.initialize() }
-        val request = PlaybackRequest.create(
-            songs.map { it.toSongModel() },
-            songs.map { it.entryId },
-            startIndex,
-            client.session.state.value.generation,
-            quality.name,
-        )
-        coordinator.submit(request, lazyContentResolver)
+        withPinnedHandoffAccount(expected,
+            { withContext(Dispatchers.IO) { client.session.initialize() } },
+            { client.session.state.value },
+        ) { pinned ->
+            val request = PlaybackRequest.create(
+                songs.map { it.toSongModel() },
+                songs.map { it.entryId },
+                startIndex,
+                pinned.generation,
+                quality.name,
+            )
+            coordinator.submit(request, lazyContentResolver)
+        }
     }
 
     fun setQuality(level: AudioLevel) {
@@ -192,8 +196,13 @@ class HandoffController private constructor(context: Context) {
     companion object {
         @Volatile private var instance: HandoffController? = null
 
-        fun get(context: Context): HandoffController = instance ?: synchronized(this) {
-            instance ?: HandoffController(context).also { instance = it }
+        // One account session per UI process. A second NeteaseClient caches its own
+        // credential generation and does not observe updates from this repository.
+        // Debug-only Java entry follows the repository-owned client too.
+        fun get(context: Context): HandoffController = NcmBridgeRepository.get(context).sharedHandoffController()
+
+        fun get(context: Context, client: NeteaseClient): HandoffController = instance ?: synchronized(this) {
+            instance ?: HandoffController(context, client).also { instance = it }
         }
     }
 }
@@ -209,3 +218,16 @@ private fun SongUi.toSongModel() = Song(
     playable,
     recommendReason.orEmpty(),
 )
+
+
+// Pure account guard for queue handoff, exercised without an Android runtime.
+internal suspend inline fun withPinnedHandoffAccount(
+    expected: SessionInfo,
+    initialize: suspend () -> Unit,
+    current: () -> SessionInfo,
+    submit: (SessionInfo) -> Unit,
+) {
+    initialize()
+    check(current() == expected) { "登录状态已变化，请重新选择歌曲" }
+    submit(expected)
+}

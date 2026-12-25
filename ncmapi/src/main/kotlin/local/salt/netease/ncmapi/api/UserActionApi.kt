@@ -42,6 +42,7 @@ public class UserActionApi internal constructor(
         transport.request(
             NcmRequest(
                 path = "/weapi/radio/like",
+                maxRetries = 0,
                 data = mapOf(
                     "alg" to "itembased",
                     "trackId" to songId.toString(),
@@ -86,6 +87,29 @@ public class UserActionApi internal constructor(
                 playedAtEpochMs = record.long("playTime") ?: record.long("playedAt"),
             )
         }
+    }
+
+    public suspend fun recentSongRecords(limit: Int = 100, scope: local.salt.netease.ncmapi.session.SessionInfo? = null): List<local.salt.netease.ncmapi.model.ListeningRecord> {
+        require(limit in 1..100)
+        val data = transport.request(NcmRequest("/weapi/play-record/song/list",
+            mapOf("limit" to limit), maxRetries = 0, expectedAccountId = scope?.accountId, expectedGeneration = scope?.generation)).body.obj("data")
+            ?: throw NcmException(NcmException.Kind.DECODE, "The recent record response omitted data")
+        if (data.array("list") == null) throw NcmException(NcmException.Kind.DECODE, "The recent record response omitted list")
+        return data.objects("list").mapNotNull { item ->
+            val song = item.obj("data")?.let { songFrom(it) } ?: return@mapNotNull null
+            if (song.id <= 0) return@mapNotNull null
+            local.salt.netease.ncmapi.model.ListeningRecord(song, item.long("playTime"), item.int("playCount")?.takeIf { it >= 0 }, null)
+        }
+    }
+
+    public suspend fun listeningReport(
+        userId: Long, period: local.salt.netease.ncmapi.model.ListeningPeriod,
+        scope: local.salt.netease.ncmapi.session.SessionInfo? = null,
+    ): local.salt.netease.ncmapi.model.ListeningReport {
+        require(userId > 0 && (scope == null || (scope.loggedIn && scope.accountId == userId)))
+        return if (period == local.salt.netease.ncmapi.model.ListeningPeriod.RECENT) {
+            local.salt.netease.ncmapi.model.ListeningReport(period, recentSongRecords(scope = scope), null)
+        } else ListeningReports(transport, scope).load(userId, period)
     }
 
     /** Delegates only to an explicitly injected, real gateway; the default always throws Unsupported. */

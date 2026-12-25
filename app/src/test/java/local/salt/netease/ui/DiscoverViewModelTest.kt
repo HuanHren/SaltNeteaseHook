@@ -62,4 +62,27 @@ class DiscoverViewModelTest {
         advanceUntilIdle()
         assertFalse(viewModel.state.value.personalFmLoading)
     }
+
+    @Test
+    fun fmNextBatchDeduplicatesAndLogoutDiscardsInflightResult() = runTest {
+        val repository = FakeBridgeRepository()
+        repository.account.value = local.salt.netease.ui.model.AccountUi(1, "one", null, false)
+        val first = local.salt.netease.ui.model.SongUi("fm:1", 1, "one", "", "", null, 0, true)
+        val second = first.copy(entryId = "fm:2", songId = 2)
+        repository.personalFmImpl = { listOf(first) }
+        val vm = DiscoverViewModel(repository)
+        vm.loadPersonalFm()
+        advanceUntilIdle()
+        repository.personalFmImpl = { listOf(first.copy(entryId = "duplicate"), second) }
+        vm.loadPersonalFm()
+        advanceUntilIdle()
+        assertEquals(listOf(1L, 2L), vm.state.value.personalFmSongs.map { it.songId })
+        val pending = CompletableDeferred<List<local.salt.netease.ui.model.SongUi>>()
+        repository.personalFmImpl = { pending.await() }
+        vm.loadPersonalFm()
+        repository.account.value = null
+        pending.complete(listOf(first))
+        advanceUntilIdle()
+        assertTrue(vm.state.value.personalFmSongs.isEmpty())
+    }
 }

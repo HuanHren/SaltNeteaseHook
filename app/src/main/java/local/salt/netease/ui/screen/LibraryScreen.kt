@@ -44,6 +44,7 @@ import com.moriafly.salt.ui.ItemEdit
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.UnstableSaltUiApi
+import local.salt.netease.ncmapi.session.SessionInfo
 import local.salt.netease.ui.model.LibrarySort
 import local.salt.netease.ui.model.LibraryUiState
 import local.salt.netease.ui.model.PlaylistDetailUi
@@ -64,7 +65,32 @@ fun LibraryScreen(
     onMore: (SongUi, Int) -> Unit,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    onLoadCollection: (String, Boolean) -> Unit = { _, _ -> },
+    onUpdateCollection: (String, Long, Boolean, SessionInfo?) -> Unit = { _, _, _, _ -> },
+    onCaptureAccountScope: () -> SessionInfo? = { null },
+    onOpenArtist: (Long) -> Unit = {},
+    onOpenAlbum: (Long) -> Unit = {},
 ) {
+    var collectionAction by remember(state.collectionKind) { mutableStateOf< Triple<String, Long, Boolean>?>(null) }
+    var inputId by remember(state.collectionKind) { mutableStateOf("") }
+    var collectionScope by remember(state.collectionKind) { mutableStateOf<SessionInfo?>(null) }
+    collectionAction?.let { (kind, id, subscribe) ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { collectionAction = null }) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(if (subscribe) "确认收藏" else "确认取消收藏", fontWeight = FontWeight.Bold)
+                    Text("将修改网易云账号中的${if (kind == "artist") "歌手" else "专辑"}收藏。")
+                    if (subscribe) ItemEdit(text = inputId, onChange = { inputId = it }, hint = "网易云${if(kind == "artist") "歌手" else "专辑"} ID")
+                    val target = if (subscribe) inputId.trim().toLongOrNull() ?: 0L else id
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { collectionAction = null }, text = "取消", appearance = ButtonAppearance.Subtle)
+                        Button(onClick = { onUpdateCollection(kind, target, subscribe, collectionScope); collectionAction = null },
+                            text = "确认", enabled = collectionScope != null && target > 0 && !state.operationPending)
+                    }
+                }
+            }
+        }
+    }
     val created = state.created.visible(state.query, state.sort)
     val collected = state.collected.visible(state.query, state.sort)
     LazyColumn(
@@ -149,6 +175,34 @@ fun LibraryScreen(
                 )
             }
         }
+        item {
+            SectionTitle("歌手与专辑收藏")
+            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                Button(onClick = { onLoadCollection("artist", false) }, text = "收藏歌手")
+                Button(onClick = { onLoadCollection("album", false) }, text = "收藏专辑")
+            }
+        }
+        state.collectionKind?.let { kind ->
+            item {
+                Button(onClick = { inputId = ""; collectionScope = onCaptureAccountScope(); collectionAction = Triple(kind, 0L, true) },
+                    text = "按网易云 ID 收藏", enabled = !state.operationPending)
+            }
+            if (state.collectionLoading) item { LoadingBlock("正在读取收藏…") }
+            state.collectionError?.let { error -> item { MessageBlock("收藏暂不可用", error, "重试", { onLoadCollection(kind, false) }) } }
+            items(state.artists, key = { "artist:${it.id}" }) { artist ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(artist.name, modifier = Modifier.weight(1f).clickable { onOpenArtist(artist.id) })
+                    Button(onClick = { collectionScope = onCaptureAccountScope(); collectionAction = Triple("artist", artist.id, false) }, text = "取消收藏", enabled = !state.operationPending)
+                }
+            }
+            items(state.albums, key = { "album:${it.id}" }) { album ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(album.name, modifier = Modifier.weight(1f).clickable { onOpenAlbum(album.id) })
+                    Button(onClick = { collectionScope = onCaptureAccountScope(); collectionAction = Triple("album", album.id, false) }, text = "取消收藏", enabled = !state.operationPending)
+                }
+            }
+            if (state.collectionHasMore) item { Button(onClick = { onLoadCollection(kind, true) }, text = "加载更多", enabled = !state.collectionLoading) }
+        }
         if (state.recent.isNotEmpty() && state.query.isBlank()) {
             item { SectionTitle("最近选择") }
             itemsIndexed(state.recent, key = { _, song -> song.entryId }) { index, song ->
@@ -164,6 +218,7 @@ fun LibraryScreen(
     }
 }
 
+@OptIn(UnstableSaltUiApi::class)
 @Composable
 fun PlaylistDetailScreen(
     state: LibraryUiState,
@@ -177,11 +232,42 @@ fun PlaylistDetailScreen(
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
     reduceMotion: Boolean = false,
+    onEditField: (String, String, SessionInfo?) -> Unit = { _, _, _ -> },
+    onCaptureAccountScope: () -> SessionInfo? = { null },
+    heartModeContent: @Composable (PlaylistDetailUi) -> Unit = {},
 ) {
     val detail: PlaylistDetailUi = state.detail ?: run {
         if (state.detailLoading) LoadingBlock("正在读取歌单…")
         else MessageBlock("歌单暂不可用", state.detailError ?: "返回后重试", "返回", onBack)
         return
+    }
+    var editField by remember(detail.playlist.id) { mutableStateOf<String?>(null) }
+    var editValue by remember(detail.playlist.id) { mutableStateOf("") }
+    var editScope by remember(detail.playlist.id) { mutableStateOf<SessionInfo?>(null) }
+    editField?.let { field ->
+        androidx.compose.ui.window.Dialog(onDismissRequest = { editField = null }) {
+            Card(modifier = Modifier.fillMaxWidth()) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(text = when(field) {
+                        "name" -> "确认修改歌单名称"
+                        "description" -> "确认修改歌单描述"
+                        "tags" -> "确认修改歌单标签（最多3个，以;分隔）"
+                        "import" -> "导入网易云曲目 ID（最多100个，逗号分隔）"
+                        else -> "确认更改网易云歌单歌曲顺序"
+                    }, fontWeight = FontWeight.Bold)
+                    if (field != "order") ItemEdit(text = editValue, onChange = { editValue = it }, hint = "请输入")
+                    else {
+                        Text(text = if (editValue == "name") "按歌曲名称排序" else "反转当前顺序", color = SaltTheme.colors.subText)
+                    }
+                    Text("此操作将修改你的网易云账号数据。", color = SaltTheme.colors.subText)
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(onClick = { editField = null }, text = "取消", appearance = ButtonAppearance.Subtle)
+                        Button(onClick = { onEditField(field, editValue, editScope); editField = null },
+                            text = "确认", enabled = editScope != null && (field != "name" || editValue.isNotBlank()))
+                    }
+                }
+            }
+        }
     }
     val listState = rememberLazyListState()
     var selectionMode by remember(detail.playlist.id) { mutableStateOf(false) }
@@ -244,6 +330,23 @@ fun PlaylistDetailScreen(
                 contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 144.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
+                if (detail.playlist.description?.isNotBlank() == true || detail.playlist.tags.isNotEmpty()) {
+                    item { Text(text = listOfNotNull(detail.playlist.description, detail.playlist.tags.joinToString(" / ").takeIf { it.isNotBlank() }).joinToString("\n"), color = SaltTheme.colors.subText) }
+                }
+                if (detail.playlist.createdByMe && detail.playlist.id > 0) {
+                    item {
+                        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item { Button(onClick = { editValue = detail.playlist.name; editScope = onCaptureAccountScope(); editField = "name" }, text = "改名", enabled = !state.operationPending) }
+                            item { Button(onClick = { editValue = detail.playlist.description.orEmpty(); editScope = onCaptureAccountScope(); editField = "description" }, text = "描述", enabled = !state.operationPending) }
+                            item { Button(onClick = { editValue = detail.playlist.tags.joinToString(";"); editScope = onCaptureAccountScope(); editField = "tags" }, text = "标签", enabled = !state.operationPending) }
+                            item { Button(onClick = { editValue = ""; editScope = onCaptureAccountScope(); editField = "import" }, text = "导入 ID", enabled = !state.operationPending) }
+                            item { Button(onClick = { editValue = "name"; editScope = onCaptureAccountScope(); editField = "order" }, text = "名称排序",
+                                enabled = !state.operationPending && detail.loadedCount == detail.totalCount && detail.totalCount > 0) }
+                            item { Button(onClick = { editValue = "reverse"; editScope = onCaptureAccountScope(); editField = "order" }, text = "反转排序",
+                                enabled = !state.operationPending && detail.loadedCount == detail.totalCount && detail.totalCount > 0) }
+                        }
+                    }
+                }
                 item {
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Button(
@@ -261,6 +364,7 @@ fun PlaylistDetailScreen(
                         )
                     }
                 }
+                if (!selectionMode) item { heartModeContent(detail) }
                 if (selectionMode) {
                     item {
                         Row(verticalAlignment = Alignment.CenterVertically) {

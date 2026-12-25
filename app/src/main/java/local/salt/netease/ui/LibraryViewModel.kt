@@ -23,6 +23,7 @@ class LibraryViewModel(
     val state: StateFlow<LibraryUiState> = mutableState.asStateFlow()
     private var refreshGeneration = 0L
     private var detailGeneration = 0L
+    private var collectionGeneration = 0L
     private var requestedAccount: Long? = null
     private var initialized = false
     private val likeGenerations = mutableMapOf<Long, Long>()
@@ -35,6 +36,8 @@ class LibraryViewModel(
                     initialized = true
                     requestedAccount = account?.userId
                     likeGenerations.clear()
+                    detailGeneration++
+                    collectionGeneration++
                     mutableState.value = LibraryUiState(handoff = mutableState.value.handoff)
                     refresh()
                 }
@@ -206,6 +209,97 @@ class LibraryViewModel(
 
     fun setSort(sort: LibrarySort) {
         mutableState.value = mutableState.value.copy(sort = sort)
+    }
+
+    fun loadCollection(kind: String, more: Boolean = false) {
+        val user = repository.account.value?.userId ?: run {
+            mutableState.value = mutableState.value.copy(collectionError = "请先登录网易云账号", collectionKind = kind)
+            return
+        }
+        val state = mutableState.value
+        if (more && (state.collectionLoading || !state.collectionHasMore || state.collectionKind != kind)) return
+        val request = ++collectionGeneration
+        val offset = if (more) state.collectionOffset else 0
+        mutableState.value = state.copy(collectionKind = kind, collectionLoading = true, collectionError = null,
+            artists = if (more) state.artists else emptyList(), albums = if (more) state.albums else emptyList())
+        viewModelScope.launch {
+            val result = runCatching {
+                when (kind) {
+                    "artist" -> repository.collectedArtistPage(offset)
+                    "album" -> repository.collectedAlbumPage(offset)
+                    else -> error("Unknown collection")
+                }
+            }
+            if (request != collectionGeneration || repository.account.value?.userId != user) return@launch
+            val page = result.getOrNull()
+            val now = mutableState.value
+            mutableState.value = now.copy(
+                artists = if (kind == "artist") (now.artists + page?.items.orEmpty().filterIsInstance<local.salt.netease.ncmapi.model.Artist>()).distinctBy { it.id } else emptyList(),
+                albums = if (kind == "album") (now.albums + page?.items.orEmpty().filterIsInstance<local.salt.netease.ncmapi.model.Album>()).distinctBy { it.id } else emptyList(),
+                collectionOffset = offset + (page?.items?.size ?: 0),
+                collectionHasMore = page?.hasMore == true && page.items.isNotEmpty(),
+                collectionLoading = false,
+                collectionError = result.exceptionOrNull()?.let(ErrorMapper::message),
+            )
+        }
+    }
+
+    fun captureAccountScope() = repository.captureAccountScope()
+
+    fun updateCollection(kind: String, id: Long, subscribe: Boolean, scope: local.salt.netease.ncmapi.session.SessionInfo?) {
+        val user = scope?.accountId ?: return
+        if (scope != repository.captureAccountScope()) return
+        if (id <= 0 || mutableState.value.operationPending) return
+        performWrite {
+            val result = runCatching {
+                when (kind) {
+                    "artist" -> repository.setArtistCollection(id, subscribe, scope)
+                    "album" -> repository.setAlbumCollection(id, subscribe, scope)
+                    else -> error("Unknown collection")
+                }
+            }
+            if (repository.account.value?.userId != user) return@performWrite
+            mutableState.value = mutableState.value.copy(collectionError = result.exceptionOrNull()?.let(ErrorMapper::message))
+            if (result.isSuccess) loadCollection(kind)
+        }
+    }
+
+    fun updatePlaylistField(field: String, value: String, scope: local.salt.netease.ncmapi.session.SessionInfo?) {
+        val detail = mutableState.value.detail ?: return
+        val account = scope?.accountId ?: return
+        if (scope != repository.captureAccountScope()) return
+        val id = detail.playlist.id
+        if (id <= 0 || !detail.playlist.createdByMe || mutableState.value.operationPending) return
+        performWrite {
+            val result = runCatching {
+                when (field) {
+                    "name" -> repository.updatePlaylistName(id, value, scope)
+                    "description" -> repository.updatePlaylistDescription(id, value, scope)
+                    "tags" -> repository.updatePlaylistTags(id, value.split(';').map(String::trim).filter(String::isNotEmpty), scope)
+                    "import" -> {
+                        val ids = value.split(Regex("[,;\\s]+")).filter { it.isNotBlank() }.map { it.toLong() }
+                        require(ids.isNotEmpty() && ids.size <= 100 && ids.all { it > 0 } && ids.distinct().size == ids.size)
+                        repository.importPlaylistSongIds(id, ids, scope)
+                    }
+                    "order" -> {
+                        require(detail.loadedCount == detail.totalCount)
+                        val sorted = when (value) {
+                            "name" -> detail.songs.sortedBy { it.title }
+                            "reverse" -> detail.songs.reversed()
+                            else -> error("Unknown order")
+                        }
+                        repository.reorderPlaylistTracks(id, sorted.map { it.songId }, scope)
+                    }
+                    else -> error("Unknown playlist field")
+                }
+            }
+            if (repository.account.value?.userId != account) return@performWrite
+            mutableState.value = mutableState.value.copy(detailError = result.exceptionOrNull()?.let(ErrorMapper::message))
+            if (result.isSuccess) {
+                if (mutableState.value.detail?.playlist?.id == id) openPlaylist(id)
+                refresh()
+            }
+        }
     }
 
     fun createPlaylist(name: String) {

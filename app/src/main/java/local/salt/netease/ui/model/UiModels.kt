@@ -13,6 +13,8 @@ enum class Destination(val label: String) {
 
 enum class SearchType(val label: String, val apiValue: Int) {
     Song("歌曲", 1),
+    Lyric("歌词", 1006),
+    All("综合", 0),
     Album("专辑", 10),
     Artist("歌手", 100),
     Playlist("歌单", 1000)
@@ -30,7 +32,8 @@ data class SongUi(
     val playable: Boolean,
     val unavailableReason: String? = null,
     val recommendReason: String? = null,
-    val liked: Boolean? = null
+    val liked: Boolean? = null,
+    val playAuthorizationUnverified: Boolean = false,
 )
 
 data class PlaylistUi(
@@ -42,6 +45,8 @@ data class PlaylistUi(
     val createdByMe: Boolean,
     val subscribed: Boolean,
     val creatorId: Long? = null,
+    val description: String? = null,
+    val tags: List<String> = emptyList(),
 )
 
 data class PlaylistDetailUi(
@@ -56,7 +61,9 @@ data class AccountUi(
     val userId: Long,
     val nickname: String,
     val avatarUrl: String?,
-    val vip: Boolean
+    val vip: Boolean,
+    val signature: String? = null,
+    val vipType: Int? = null,
 )
 
 data class SearchPage(
@@ -122,6 +129,10 @@ data class HandoffUiState(
 
 data class DiscoverUiState(
     val dailySongs: List<SongUi> = emptyList(),
+    val dailyFeedbackPending: Boolean = false,
+    val discoveryExtras: DiscoveryExtras = DiscoveryExtras(),
+    val roamMode: local.salt.netease.ncmapi.model.RoamingMode = local.salt.netease.ncmapi.model.RoamingMode.DEFAULT,
+    val roamScene: String? = null,
     val dailyLoading: Boolean = false,
     val dailyError: String? = null,
     val recommended: List<PlaylistUi> = emptyList(),
@@ -134,18 +145,23 @@ data class DiscoverUiState(
     val recentPlays: List<SongUi> = emptyList(),
     val personalFmSongs: List<SongUi> = emptyList(),
     val personalFmLoading: Boolean = false,
+    val fmTrashPending: Boolean = false,
+    val fmTrashMessage: String? = null,
     val personalFmError: String? = null,
     val playbackError: String? = null,
     val handoff: HandoffUiState = HandoffUiState()
 )
 
+data class SearchSuggestionUi(val keyword: String, val type: SearchType? = null)
+
 data class SearchUiState(
     val query: String = "",
     val submittedQuery: String = "",
     val type: SearchType = SearchType.Song,
-    val suggestions: List<String> = emptyList(),
+    val suggestions: List<SearchSuggestionUi> = emptyList(),
     val history: List<String> = emptyList(),
     val hot: List<String> = emptyList(),
+    val defaultKeyword: String? = null,
     val result: SearchPage? = null,
     val loading: Boolean = false,
     val loadingMore: Boolean = false,
@@ -166,7 +182,14 @@ data class LibraryUiState(
     val operationPending: Boolean = false,
     val query: String = "",
     val sort: LibrarySort = LibrarySort.DEFAULT,
-    val handoff: HandoffUiState = HandoffUiState()
+    val handoff: HandoffUiState = HandoffUiState(),
+    val artists: List<local.salt.netease.ncmapi.model.Artist> = emptyList(),
+    val albums: List<local.salt.netease.ncmapi.model.Album> = emptyList(),
+    val collectionKind: String? = null,
+    val collectionOffset: Int = 0,
+    val collectionHasMore: Boolean = false,
+    val collectionLoading: Boolean = false,
+    val collectionError: String? = null,
 )
 
 enum class LibrarySort(val label: String) {
@@ -192,7 +215,14 @@ data class MineUiState(
     val darkTheme: Boolean? = null,
     val qrLogin: QrLoginUiState = QrLoginUiState(),
     val playbackReportingEnabled: Boolean = false,
-    val diagnostics: List<String> = emptyList()
+    val diagnostics: List<String> = emptyList(),
+    val accountLevel: local.salt.netease.ncmapi.model.AccountLevel? = null,
+    val vipDetails: local.salt.netease.ncmapi.model.VipDetails? = null,
+    val vipLoading: Boolean = false,
+    val vipError: String? = null,
+    val report: local.salt.netease.ncmapi.model.ListeningReport? = null,
+    val reportLoading: Boolean = false,
+    val reportError: String? = null,
 )
 
 data class QrLoginUiState(
@@ -236,4 +266,11 @@ data class UiSettings(
     val reduceMotion: Boolean = false,
     val darkTheme: Boolean? = null,
     val quality: String = "exhigh",
+)
+
+data class SongMetadataUi(
+    val detail: SongUi,
+    val maxPlayableBitrate: Long? = null,
+    val similar: List<SongUi> = emptyList(),
+    val related: List<PlaylistUi> = emptyList(),
 )

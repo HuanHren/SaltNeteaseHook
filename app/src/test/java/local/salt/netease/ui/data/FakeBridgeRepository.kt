@@ -6,6 +6,9 @@ import kotlinx.coroutines.flow.StateFlow
 
 class FakeBridgeRepository : BridgeRepository {
     override val account = MutableStateFlow<AccountUi?>(null)
+    override val accountSessions = MutableStateFlow(local.salt.netease.ncmapi.session.SessionInfo())
+    var historyLookup: (suspend () -> List<String>)? = null
+    var hotSearchLookup: (suspend () -> List<String>)? = null
     override val handoff = MutableStateFlow(HandoffUiState())
     val history = mutableListOf<String>()
     val searchCalls = mutableListOf<String>()
@@ -35,8 +38,8 @@ class FakeBridgeRepository : BridgeRepository {
     override suspend fun personalFm() = personalFmImpl()
     override suspend fun personalRoam(cursor: String?) = personalRoamImpl(cursor)
     override suspend fun searchSuggestions(query: String) = listOf("$query-suggest")
-    override suspend fun hotSearch() = emptyList<String>()
-    override suspend fun searchHistory() = history.toList()
+    override suspend fun hotSearch() = hotSearchLookup?.invoke() ?: emptyList<String>()
+    override suspend fun searchHistory() = historyLookup?.invoke() ?: history.toList()
     override suspend fun addSearchHistory(query: String) {
         history.remove(query)
         history.add(0, query)

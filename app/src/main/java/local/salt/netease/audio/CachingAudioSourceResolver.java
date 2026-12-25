@@ -39,7 +39,9 @@ public final class CachingAudioSourceResolver implements AudioSourceResolver, Au
         if (isUsable(cached, key)) {
             return cached;
         }
-        metadata.remove(key);
+        // Do not evict after a stale read: another refresh may have already installed
+        // a newer grant. The single-flight loader checks the cache again atomically
+        // with respect to its other loaders; an expired value is never returned.
         return refreshes.call(key, sharedToken -> {
             AudioGrant recent = metadata.get(key);
             if (isUsable(recent, key)) {

@@ -69,6 +69,9 @@ fun MineScreen(
     onPlaybackReporting: (Boolean) -> Unit,
     onDark: (Boolean?) -> Unit,
     onOpenSalt: () -> Unit,
+    onRefreshSession: () -> Unit = {},
+    onVipDetails: () -> Unit = {},
+    onListeningReport: (local.salt.netease.ncmapi.model.ListeningPeriod) -> Unit = {},
 ) {
     var webLogin by remember { mutableStateOf(false) }
     var manualLogin by remember { mutableStateOf(false) }
@@ -100,7 +103,7 @@ fun MineScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = account.nickname, fontSize = 20.sp, fontWeight = FontWeight.Bold)
                             Text(
-                                text = if (account.vip) "网易云音乐会员" else "网易云音乐账号",
+                                text = if (account.vip) "网易云音乐会员" else if (account.vipType == null) "会员状态未返回" else "网易云音乐账号",
                                 color = SaltTheme.colors.subText,
                                 fontSize = 13.sp,
                             )
@@ -157,6 +160,63 @@ fun MineScreen(
                         arrowType = ItemArrowType.Arrow,
                     )
                     if (manualLogin) CookieLoginSection(onCookieLogin, false)
+                }
+            }
+        }
+        if (state.account != null) {
+            item {
+                RoundedColumn {
+                    Item(onClick = onRefreshSession, text = "刷新登录状态及等级",
+                        sub = if (state.accountLoading) "正在刷新…" else "手动刷新现有会话")
+                    state.account.signature?.takeIf { it.isNotBlank() }?.let { ItemValue(text = "签名", sub = it) }
+                    Item(onClick = onVipDetails, text = "会员权益详情", sub = if (state.vipLoading) "读取中…" else "只读服务端状态")
+                    state.vipError?.let { Text(it, color = SaltTheme.colors.subText) }
+                    state.vipDetails?.let { vip ->
+                        ItemValue(text = "黑胶等级", sub = vip.redVipLevel?.toString() ?: "未返回")
+                        vip.memberships.forEach { membership ->
+                            ItemValue(text = membership.category, sub = listOfNotNull(
+                                membership.level?.let { "等级 $it" }, membership.code?.let { "类型 $it" }
+                            ).joinToString(" · "))
+                        }
+                    }
+                    state.accountLevel?.let { level ->
+                        ItemValue(text = "等级", sub = level.level?.toString() ?: "未返回")
+                        ItemValue(text = "累计播放次数", sub = level.playCount?.toString() ?: "未返回")
+                        ItemValue(text = "登录天数", sub = level.loginCount?.toString() ?: "未返回")
+                    }
+                }
+            }
+            item {
+                RoundedColumn {
+                    SectionTitle("我的听歌报告")
+                    local.salt.netease.ncmapi.model.ListeningPeriod.entries.forEach { period ->
+                        Item(onClick = { onListeningReport(period) }, text = period.label, arrowType = ItemArrowType.Arrow)
+                    }
+                    if (state.reportLoading) Text("正在获取实际服务端记录…", color = SaltTheme.colors.subText)
+                    state.reportError?.let { Text(it, color = SaltTheme.colors.subText) }
+                    state.report?.let { report ->
+                        ItemValue(text = report.period.label, sub = report.durationMs?.let { "${it / 60000} 分钟" } ?: "收听时长未返回")
+                        report.notes?.let { Text(it, color = SaltTheme.colors.subText) }
+                        if (report.years.isNotEmpty()) report.years.forEach { year ->
+                            ItemValue(text = "${year.year} 年",
+                                sub = listOf(year.durationMs?.let { "${it / 60000} 分钟" } ?: "时长未返回",
+                                    year.listenCount?.let { "听歌总数 $it" } ?: "听歌总数未返回").joinToString(" · "))
+                        }
+                        report.days.forEach { day ->
+                            ItemValue(text = day.period, sub = listOfNotNull(
+                                day.musicMs?.let { "音乐 ${it / 60000} 分钟" },
+                                day.podcastMs?.let { "播客 ${it / 60000} 分钟" },
+                                day.audiobookMs?.let { "有声书 ${it / 60000} 分钟" },
+                            ).joinToString(" · ").ifBlank { "分类时长未返回" })
+                        }
+                        if (report.rows.isEmpty() && report.years.isEmpty() && report.days.isEmpty())
+                            Text("服务端没有返回相应统计", color = SaltTheme.colors.subText)
+                        report.rows.forEach { record ->
+                            ItemValue(text = record.song.name, sub = record.playCount?.let { "${it} 次" }
+                                ?: record.playedAtEpochMs?.let { java.text.DateFormat.getDateTimeInstance().format(java.util.Date(it)) }
+                                ?: "次数及日期未返回")
+                        }
+                    }
                 }
             }
         }

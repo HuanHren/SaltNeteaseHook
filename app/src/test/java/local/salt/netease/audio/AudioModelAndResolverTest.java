@@ -110,6 +110,50 @@ public class AudioModelAndResolverTest {
     }
 
     @Test
+    public void staleReaderCannotEvictNewlyRefreshedGrant() throws Exception {
+        ExecutorService executor = Executors.newCachedThreadPool();
+        CountDownLatch staleReaderHasValue = new CountDownLatch(1);
+        CountDownLatch allowStaleReader = new CountDownLatch(1);
+        AtomicInteger calls = new AtomicInteger();
+        java.util.concurrent.atomic.AtomicLong now = new java.util.concurrent.atomic.AtomicLong(0L);
+        ThreadLocal<Boolean> delayNextClock = ThreadLocal.withInitial(() -> false);
+        AudioGrant oldGrant = AudioTestSupport.grant("a", 1L, 1L, 30);
+        AudioGrant newGrant = AudioTestSupport.grant("a", 1L, 2L, 120);
+        CachingAudioSourceResolver resolver = new CachingAudioSourceResolver(
+                (account, song, level, token) -> calls.incrementAndGet() == 1 ? oldGrant : newGrant,
+                executor, 8, () -> {
+                    if (delayNextClock.get()) {
+                        delayNextClock.set(false);
+                        staleReaderHasValue.countDown();
+                        try {
+                            if (!allowStaleReader.await(3, TimeUnit.SECONDS)) throw new AssertionError("stale reader timed out");
+                        } catch (InterruptedException e) {
+                            Thread.currentThread().interrupt();
+                            throw new AssertionError(e);
+                        }
+                    }
+                    return now.get();
+                });
+        try {
+            assertEquals(oldGrant, resolver.resolve("a", 1L, AudioSourceInfo.Level.EXHIGH, CancellationToken.NONE));
+            now.set(2_000L);
+            java.util.concurrent.Future<AudioGrant> delayed = executor.submit(() -> {
+                delayNextClock.set(true);
+                return resolver.resolve("a", 1L, AudioSourceInfo.Level.EXHIGH, CancellationToken.NONE);
+            });
+            assertTrue(staleReaderHasValue.await(2, TimeUnit.SECONDS));
+            assertEquals(newGrant, resolver.resolve("a", 1L, AudioSourceInfo.Level.EXHIGH, CancellationToken.NONE));
+            allowStaleReader.countDown();
+            assertEquals(newGrant, delayed.get(3, TimeUnit.SECONDS));
+            assertEquals(2, calls.get());
+        } finally {
+            allowStaleReader.countDown();
+            resolver.close();
+            executor.shutdownNow();
+        }
+    }
+
+    @Test
     public void cancellingOneWaiterDoesNotCancelSharedRefreshForAnother() throws Exception {
         ExecutorService executor = Executors.newCachedThreadPool();
         SingleFlight<String, String> flight = new SingleFlight<>(executor);

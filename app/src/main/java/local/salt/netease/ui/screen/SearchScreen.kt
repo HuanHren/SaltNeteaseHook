@@ -61,7 +61,7 @@ fun SearchScreen(
                 text = state.query,
                 onChange = onQuery,
                 modifier = Modifier.weight(1f),
-                hint = "歌曲、歌手、专辑或歌单",
+                hint = state.defaultKeyword ?: "歌曲、歌词、歌手、专辑或歌单",
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(onSearch = { onSubmit() }),
             )
@@ -89,12 +89,18 @@ fun SearchScreen(
                 item { SectionTitle("搜索建议") }
                 items(state.suggestions) { suggestion ->
                     Text(
-                        text = suggestion,
+                        text = suggestion.type?.let { "${suggestion.keyword} · ${it.label}" } ?: suggestion.keyword,
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                onQuery(suggestion)
-                                onSubmit()
+                                onQuery(suggestion.keyword)
+                                val type = suggestion.type
+                                if (type != null && type != state.type) {
+                                    onType(type)
+                                    if (state.submittedQuery.isBlank()) onSubmit()
+                                } else {
+                                    onSubmit()
+                                }
                             }
                             .padding(vertical = 10.dp),
                     )
@@ -112,14 +118,14 @@ fun SearchScreen(
                     && result.artists.isEmpty() && result.albums.isEmpty() && !state.loading) {
                     item { MessageBlock("没找到相关结果", "换个歌名、歌手或关键词试试") }
                 }
-                items(result.songs, key = { it.entryId }) { song ->
+                items(result.songs, key = { searchResultKey("song", it.songId) }) { song ->
                     SongRow(song = song, onClick = { onSong(song) },
                         onMore = { onMore(song, result.songs.indexOf(song)) })
                 }
-                items(result.playlists, key = { it.id }) { playlist ->
+                items(result.playlists, key = { searchResultKey("playlist", it.id) }) { playlist ->
                     PlaylistListRow(playlist = playlist, onClick = { onOpenPlaylist(playlist.id) })
                 }
-                items(result.artists, key = { it.id }) { artist ->
+                items(result.artists, key = { searchResultKey("artist", it.id) }) { artist ->
                     MetadataCard(
                         title = artist.name,
                         subtitle = "${artist.musicSize} 首歌曲 · ${artist.albumSize} 张专辑",
@@ -127,7 +133,7 @@ fun SearchScreen(
                         onClick = { onOpenArtist(artist.id) },
                     )
                 }
-                items(result.albums, key = { it.id }) { album ->
+                items(result.albums, key = { searchResultKey("album", it.id) }) { album ->
                     MetadataCard(
                         title = album.name,
                         subtitle = "${album.artist} · ${album.size} 首",
@@ -211,3 +217,5 @@ private fun MetadataCard(title: String, subtitle: String, url: String?, onClick:
         LineIcon(BridgeIcon.Chevron, tint = com.moriafly.salt.ui.SaltTheme.colors.subText)
     }
 }
+
+internal fun searchResultKey(kind: String, id: Long): String = "$kind:$id"

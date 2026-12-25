@@ -4,6 +4,10 @@ import androidx.lifecycle.SavedStateHandle
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -26,13 +30,48 @@ class SearchViewModel(
     private var suggestionJob: Job? = null
     private var searchJob: Job? = null
     private var generation = 0L
+    private var accountGeneration = 0L
+    private var accountLoad: Job? = null
+    private var historyGeneration = 0L
+
+    private fun accountKey() = repository.account.value?.userId to repository.accountSessions.value
 
     init {
+        val initialScope = accountKey()
         viewModelScope.launch {
-            mutableState.value = mutableState.value.copy(
-                history = repository.searchHistory(),
-                hot = runCatching { repository.hotSearch() }.getOrDefault(emptyList()),
-            )
+            var observedScope = initialScope
+            repository.account.combine(repository.accountSessions) { account, session ->
+                account?.userId to session
+            }.distinctUntilChanged().collect { scope ->
+                // combine may have a queued stale emission; check live values.
+                if (scope != accountKey()) return@collect
+                accountLoad?.cancel()
+                if (scope != observedScope) {
+                    observedScope = scope
+                    generation++
+                    accountGeneration++
+                    historyGeneration++
+                    searchJob?.cancel()
+                    suggestionJob?.cancel()
+                    // Never leave the previous account's private history, query, or result visible.
+                    savedState["query"] = ""
+                    mutableState.value = SearchUiState(type = mutableState.value.type)
+                }
+                val request = accountGeneration
+                val historyRequest = historyGeneration
+                accountLoad = viewModelScope.launch {
+                    val history = resultOf { repository.searchHistory() }.getOrDefault(emptyList())
+                    val hot = resultOf { repository.hotSearch() }.getOrDefault(emptyList())
+                    val default = resultOf { repository.defaultSearchKeyword() }.getOrNull()
+                    ensureActive()
+                    if (scope != accountKey() || request != accountGeneration) return@launch
+                    val current = mutableState.value
+                    mutableState.value = current.copy(
+                        history = if (historyRequest == historyGeneration) history else current.history,
+                        hot = hot, defaultKeyword = default,
+                    )
+                }
+            }
         }
     }
 
@@ -41,10 +80,12 @@ class SearchViewModel(
         mutableState.value = mutableState.value.copy(query = value, suggestions = emptyList())
         suggestionJob?.cancel()
         if (value.isBlank()) return
+        val scope = accountKey()
         suggestionJob = viewModelScope.launch {
             delay(300)
-            val suggestions = runCatching { repository.searchSuggestions(value) }.getOrDefault(emptyList())
-            if (mutableState.value.query == value) {
+            val suggestions = resultOf { repository.typedSearchSuggestions(value) }.getOrDefault(emptyList())
+            ensureActive()
+            if (scope == accountKey() && mutableState.value.query == value && mutableState.value.submittedQuery != value.trim()) {
                 mutableState.value = mutableState.value.copy(suggestions = suggestions)
             }
         }
@@ -59,7 +100,10 @@ class SearchViewModel(
         val query = mutableState.value.query.trim()
         if (query.isEmpty()) return
         searchJob?.cancel()
+        suggestionJob?.cancel()
         val request = ++generation
+        val scope = accountKey()
+        val historyRequest = ++historyGeneration
         val type = mutableState.value.type
         mutableState.value = mutableState.value.copy(
             submittedQuery = query,
@@ -70,15 +114,18 @@ class SearchViewModel(
             result = null,
         )
         searchJob = viewModelScope.launch {
-            runCatching { repository.addSearchHistory(query) }
-            val result = runCatching {
+            if (scope != accountKey()) return@launch
+            resultOf { repository.addSearchHistory(query) }
+            val result = resultOf {
                 repository.search(query, type, 0, PAGE_SIZE)
             }
-            if (request != generation) return@launch
-            mutableState.value = mutableState.value.copy(
-                result = result.getOrNull() ?: mutableState.value.result,
-                history = runCatching { repository.searchHistory() }
-                    .getOrElse { mutableState.value.history },
+            val history = resultOf { repository.searchHistory() }.getOrNull()
+            ensureActive()
+            if (request != generation || scope != accountKey()) return@launch
+            val current = mutableState.value
+            mutableState.value = current.copy(
+                result = result.getOrNull()?.deduplicated() ?: current.result,
+                history = if (historyRequest == historyGeneration) history ?: current.history else current.history,
                 loading = false,
                 error = result.exceptionOrNull()?.let(ErrorMapper::message),
             )
@@ -91,20 +138,22 @@ class SearchViewModel(
         if (current.loading || current.loadingMore || page.nextOffset < 0) return
         searchJob?.cancel()
         val request = ++generation
+        val scope = accountKey()
         mutableState.value = current.copy(loadingMore = true, error = null)
         searchJob = viewModelScope.launch {
-            val result = runCatching {
+            val result = resultOf {
                 repository.search(current.submittedQuery, current.type, page.nextOffset, PAGE_SIZE)
             }
-            if (request != generation) return@launch
+            ensureActive()
+            if (request != generation || scope != accountKey()) return@launch
             val next = result.getOrNull()
             mutableState.value = mutableState.value.copy(
                 result = if (next == null) page else SearchPage(
-                    songs = page.songs + next.songs,
-                    artists = page.artists + next.artists,
-                    albums = page.albums + next.albums,
-                    playlists = page.playlists + next.playlists,
-                    titles = page.titles + next.titles,
+                    songs = (page.songs + next.songs).distinctBy { it.songId },
+                    artists = (page.artists + next.artists).distinctBy { it.id },
+                    albums = (page.albums + next.albums).distinctBy { it.id },
+                    playlists = (page.playlists + next.playlists).distinctBy { it.id },
+                    titles = (page.titles + next.titles).distinct(),
                     totalCount = next.totalCount,
                     nextOffset = next.nextOffset,
                 ),
@@ -114,21 +163,45 @@ class SearchViewModel(
         }
     }
 
-    fun removeHistory(query: String) {
+    fun removeHistory(query: String) = changeHistory { repository.removeSearchHistory(query) }
+
+    fun clearHistory() = changeHistory { repository.clearSearchHistory() }
+
+    private fun changeHistory(action: suspend () -> Unit) {
+        val scope = accountKey()
+        val request = ++historyGeneration
         viewModelScope.launch {
-            repository.removeSearchHistory(query)
-            mutableState.value = mutableState.value.copy(history = repository.searchHistory())
+            if (scope != accountKey()) return@launch
+            val result = resultOf {
+                action()
+                repository.searchHistory()
+            }
+            ensureActive()
+            if (scope != accountKey() || request != historyGeneration) return@launch
+            mutableState.value = mutableState.value.copy(
+                history = result.getOrNull() ?: mutableState.value.history,
+                error = result.exceptionOrNull()?.let(ErrorMapper::message),
+            )
         }
     }
 
-    fun clearHistory() {
-        viewModelScope.launch {
-            repository.clearSearchHistory()
-            mutableState.value = mutableState.value.copy(history = emptyList())
-        }
+    private suspend fun <T> resultOf(block: suspend () -> T): Result<T> = try {
+        Result.success(block())
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: Exception) {
+        Result.failure(error)
     }
 
     companion object {
         const val PAGE_SIZE = 50
     }
 }
+
+internal fun SearchPage.deduplicated() = copy(
+    songs = songs.distinctBy { it.songId },
+    artists = artists.distinctBy { it.id },
+    albums = albums.distinctBy { it.id },
+    playlists = playlists.distinctBy { it.id },
+    titles = titles.distinct(),
+)

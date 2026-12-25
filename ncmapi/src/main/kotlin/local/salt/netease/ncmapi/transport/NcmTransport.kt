@@ -88,6 +88,8 @@ internal data class NcmRequest(
     val csrfInQuery: Boolean = false,
     val crypto: RequestCrypto = RequestCrypto.WEAPI,
     val maxRetries: Int? = null,
+    val expectedAccountId: Long? = null,
+    val expectedGeneration: Long? = null,
 )
 
 internal data class NcmResponse(
@@ -118,9 +120,20 @@ internal class NcmTransport(
             SessionMode.OPTIONAL -> sessions.token(requireLogin = false)
             SessionMode.REQUIRED -> sessions.token(requireLogin = true)
         }
+        // The confirming UI may pin a mutation to a specific account generation.
+        // Fail before sending when either identity no longer matches.
+        if (request.expectedAccountId != null || request.expectedGeneration != null) {
+            if (request.expectedAccountId == null || request.expectedGeneration == null
+                || token?.accountId != request.expectedAccountId
+                || token?.generation != request.expectedGeneration) {
+                throw NcmException.stale()
+            }
+        }
         var attempt = 0
         while (true) {
             currentCoroutineContext().ensureActive()
+            // Never replay a request with an account token invalidated during backoff.
+            if (token != null) sessions.ensureCurrent(token)
             try {
                 val response = executeOnce(request, token)
                 val bytes = response.bodyAsChannel().readRemaining(MAX_RESPONSE_BYTES + 1L).readBytes()
@@ -128,6 +141,7 @@ internal class NcmTransport(
                     throw NcmException(NcmException.Kind.DECODE, "The response exceeded the size limit")
                 }
                 val text = bytes.decodeToString()
+                if (token != null) sessions.ensureCurrent(token)
                 if (response.status == HttpStatusCode.TooManyRequests || response.status.value >= 500) {
                     throw retryableHttp(response, statusCode(text, response))
                 }
@@ -138,8 +152,10 @@ internal class NcmTransport(
                     ?: response.status.value
                 logger.debug("NCM ${request.path} attempt=$attempt http=${response.status.value} code=$code")
                 if (code !in request.acceptedCodes) throw businessError(code)
-                if (token != null && request.cookieMode == ResponseCookieMode.ABSORB) {
-                    sessions.absorb(token, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
+                if (token != null) {
+                    if (request.cookieMode == ResponseCookieMode.ABSORB) {
+                        sessions.absorb(token, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
+                    }
                     sessions.ensureCurrent(token)
                 }
                 return NcmResponse(body, code, response.headers.getAll(HttpHeaders.SetCookie).orEmpty())
@@ -293,7 +309,10 @@ internal class NcmTransport(
         val kind = if (response.status == HttpStatusCode.TooManyRequests) {
             NcmException.Kind.RATE_LIMITED
         } else NcmException.Kind.SERVER
-        return NcmException(kind, "A retryable HTTP error occurred", response.status.value, code)
+        val message = if (kind == NcmException.Kind.RATE_LIMITED)
+            "The service rate-limited the request; try again later"
+        else "A retryable HTTP error occurred"
+        return NcmException(kind, message, response.status.value, code)
     }
 
     private fun httpError(response: HttpResponse, code: Int): NcmException {
@@ -327,7 +346,8 @@ internal class NcmTransport(
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
         const val EAPI_USER_AGENT = "NeteaseMusic/9.5.61.260802021928(9005061); " +
             "Dalvik/2.1.0 (Linux; U; Android 14)"
-        val RETRYABLE_KINDS = setOf(NcmException.Kind.RATE_LIMITED, NcmException.Kind.SERVER)
+        // A rate limit is a stop signal. Do not retry 429 or its business-code equivalents.
+        val RETRYABLE_KINDS = setOf(NcmException.Kind.SERVER)
     }
 }
 

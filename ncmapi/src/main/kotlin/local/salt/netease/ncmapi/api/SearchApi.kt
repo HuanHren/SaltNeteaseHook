@@ -1,6 +1,11 @@
 package local.salt.netease.ncmapi.api
 
 import kotlinx.coroutines.flow.Flow
+import local.salt.netease.ncmapi.error.NcmException
+import local.salt.netease.ncmapi.internal.array
+import local.salt.netease.ncmapi.internal.privilegeFrom
+import local.salt.netease.ncmapi.model.Song
+import local.salt.netease.ncmapi.model.SongPrivilege
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.flow
 import local.salt.netease.ncmapi.internal.albumFrom
@@ -69,6 +74,125 @@ public class SearchApi internal constructor(
                 result.int("playlistCount"),
             )
         }
+    }
+
+    /** Modern mobile song and lyric lookup. The service's resource wrapper is unwrapped
+     * without changing its permission/privilege state. */
+    public suspend fun modernSongs(keyword: String, limit: Int = 30, offset: Int = 0,
+        lyrics: Boolean = false): Page<local.salt.netease.ncmapi.model.Song> {
+        require(keyword.isNotBlank() && limit in 1..100 && offset >= 0)
+        val fields = mutableMapOf<String, Any>("keyword" to keyword.trim(), "limit" to limit, "offset" to offset)
+        if (!lyrics) fields["scene"] = "normal"
+        val body = transport.request(NcmRequest(
+            if (lyrics) "/weapi/search/resource/lyric" else "/weapi/search/song/list/page",
+            fields, sessionMode = SessionMode.OPTIONAL,
+        )).body
+        val result = body.obj("data") ?: body.obj("result") ?: body
+        val rawResources = result.array("resources") ?: throw NcmException(NcmException.Kind.DECODE,
+            "The modern search response omitted resources")
+        val resources = result.objects("resources")
+        val songs = resources.mapNotNull { item ->
+            val resource = item.obj("resource") ?: item
+            val data = resource.obj("songData") ?: resource.obj("simpleSongData")
+                ?: resource.obj("song") ?: resource
+            val id = data.long("id")?.takeIf { it > 0 } ?: return@mapNotNull null
+            val candidates = listOfNotNull(
+                data.obj("privilege"), data.obj("privileges"),
+                resource.obj("privilege"), resource.obj("privileges"),
+                item.obj("privilege"), item.obj("privileges"),
+            ).map(::privilegeFrom).filter { it.id == 0L || it.id == id }
+            // A denied state is never erased by a more permissive wrapper. Missing fields
+            // remain unknown rather than making the search hit a confirmed playable song.
+            val privilege = candidates.takeIf { it.isNotEmpty() }?.let { values ->
+                SongPrivilege(id = id,
+                    fee = values.firstNotNullOfOrNull { it.fee },
+                    payed = values.firstNotNullOfOrNull { it.payed },
+                    maxBitrate = values.firstNotNullOfOrNull { it.maxBitrate },
+                    playMaxBitrate = values.mapNotNull { it.playMaxBitrate }.minOrNull(),
+                    downloadMaxBitrate = values.mapNotNull { it.downloadMaxBitrate }.minOrNull(),
+                    flag = values.firstNotNullOfOrNull { it.flag },
+                    st = values.mapNotNull { it.st }.minOrNull())
+            }
+            songFrom(data, privilege?.let { mapOf(id to it) }.orEmpty()).let { song ->
+                song.copy(privilege = privilege, playable = privilege?.st?.let { it >= 0 } ?: false)
+            }
+        }.groupBy { it.id }.values.map { duplicates ->
+            // If the service repeats an ID with inconsistent metadata, the most restrictive
+            // explicit privilege wins rather than whichever duplicate appeared first.
+            duplicates.minBy { it.privilege?.st ?: Int.MAX_VALUE }
+        }
+        if (rawResources.isNotEmpty() && songs.isEmpty()) throw NcmException(NcmException.Kind.DECODE,
+            "The modern search response contained no recognizable songs")
+        if (resources.isEmpty() && result.bool("hasMore") == true) throw NcmException(NcmException.Kind.DECODE,
+            "The modern search response did not make pagination progress")
+        return Page(songs, offset, limit,
+            resources.isNotEmpty() && (result.bool("hasMore") ?: false),
+            result.int("totalCount") ?: result.int("songCount"))
+    }
+
+    /** Normal song search may fall back to the existing normal endpoint only on an
+     * unsupported/malformed modern contract; not on auth, permission or rate rejection. */
+    public suspend fun songsWithVerifiedFallback(keyword: String, limit: Int = 30, offset: Int = 0): Page<Song> = try {
+        modernSongs(keyword, limit, offset)
+    } catch (error: NcmException) {
+        if (!isSearchContractUnavailable(error)) throw error
+        searchSongs(keyword, limit, offset).let { page ->
+            page.copy(items = page.items.filter { it.id > 0 }.distinctBy { it.id }.map { song ->
+                song.copy(playable = song.privilege?.st?.let { it >= 0 } ?: false)
+            })
+        }
+    }
+
+    /** Mobile suggestions fall back only for absent/unsupported shape, never access failures. */
+    public suspend fun suggestionsWithVerifiedFallback(keyword: String): List<SearchSuggestion> {
+        val modern = try {
+            mobileSuggestions(keyword)
+        } catch (error: NcmException) {
+            if (!isSearchContractUnavailable(error)) throw error
+            emptyList()
+        }
+        return modern.ifEmpty { suggestions(keyword) }
+    }
+
+    private fun isSearchContractUnavailable(error: NcmException) =
+        error.kind in setOf(NcmException.Kind.NOT_FOUND, NcmException.Kind.UNSUPPORTED, NcmException.Kind.DECODE)
+
+    public suspend fun defaultKeyword(): String? {
+        val body = transport.request(NcmRequest("/api/search/defaultkeyword/get",
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI,
+            sessionMode = SessionMode.OPTIONAL)).body
+        return body.obj("data")?.let { it.string("realkeyword") ?: it.string("showKeyword") }
+    }
+
+    public suspend fun mobileSuggestions(keyword: String): List<SearchSuggestion> {
+        require(keyword.isNotBlank())
+        val body = transport.request(NcmRequest("/weapi/search/suggest/keyword/get",
+            mapOf("keyword" to keyword.trim()), sessionMode = SessionMode.OPTIONAL)).body
+        val result = body.obj("data") ?: body.obj("result") ?: body
+        val items = result.objects("resources").ifEmpty { result.objects("allMatch") }
+            .ifEmpty { result.objects("suggestions") }
+        return items.mapNotNull { item ->
+            val resource = item.obj("resource") ?: item
+            val song = resource.obj("simpleSongData")
+            val word = resource.string("keyword") ?: resource.string("name")
+                ?: song?.string("name") ?: return@mapNotNull null
+            val type = if (song != null) SearchType.SONG else
+                SearchType.entries.firstOrNull { it.wireValue == resource.int("type") }
+            SearchSuggestion(word, type)
+        }.distinctBy { it.keyword }
+    }
+
+    public suspend fun multiMatch(keyword: String): local.salt.netease.ncmapi.model.SearchMatch {
+        require(keyword.isNotBlank())
+        val body = transport.request(NcmRequest("/weapi/search/suggest/multimatch",
+            mapOf("type" to 1, "s" to keyword.trim()), sessionMode = SessionMode.OPTIONAL)).body
+        val result = body.obj("result") ?: body
+        return local.salt.netease.ncmapi.model.SearchMatch(
+            result.objects("song").map { songFrom(it) }.filter { it.id > 0 }.distinctBy { it.id }.map { it.copy(playable = it.privilege?.st?.let { st -> st >= 0 } ?: false) },
+            result.objects("album").map(::albumFrom).filter { it.id > 0 }.distinctBy { it.id },
+            result.objects("artist").map(::artistFrom).filter { it.id > 0 }.distinctBy { it.id },
+            result.objects("playlist").map(::playlistFrom).filter { it.id > 0 }.distinctBy { it.id },
+        )
     }
 
     public suspend fun searchSongs(keyword: String, limit: Int = 30, offset: Int = 0): Page<local.salt.netease.ncmapi.model.Song> =

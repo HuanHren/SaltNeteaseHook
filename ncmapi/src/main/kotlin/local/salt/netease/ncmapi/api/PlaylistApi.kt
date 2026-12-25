@@ -22,6 +22,7 @@ import local.salt.netease.ncmapi.internal.string
 import local.salt.netease.ncmapi.transport.NcmRequest
 import local.salt.netease.ncmapi.transport.NcmTransport
 import local.salt.netease.ncmapi.transport.SessionMode
+import local.salt.netease.ncmapi.session.SessionInfo
 
 public class PlaylistApi internal constructor(
     private val transport: NcmTransport,
@@ -147,7 +148,7 @@ public class PlaylistApi internal constructor(
     public suspend fun create(name: String): PlaylistBrief {
         require(name.isNotBlank() && name.trim().length <= 100)
         val response = transport.request(
-            NcmRequest("/weapi/playlist/create", mapOf("name" to name.trim()),
+            NcmRequest("/weapi/playlist/create", mapOf("name" to name.trim()), maxRetries = 0,
         ))
         val id = response.body.long("id")
             ?: response.body.obj("playlist")?.long("id")
@@ -157,7 +158,7 @@ public class PlaylistApi internal constructor(
 
     public suspend fun delete(playlistId: Long) {
         require(playlistId > 0)
-        transport.request(NcmRequest("/weapi/playlist/delete", mapOf("id" to playlistId.toString())))
+        transport.request(NcmRequest("/weapi/playlist/delete", mapOf("id" to playlistId.toString()), maxRetries = 0))
     }
 
     public suspend fun setSubscribed(playlistId: Long, subscribed: Boolean) {
@@ -165,28 +166,98 @@ public class PlaylistApi internal constructor(
         transport.request(
             NcmRequest(
                 path = if (subscribed) "/weapi/playlist/subscribe" else "/weapi/playlist/unsubscribe",
-                data = mapOf("id" to playlistId.toString()),
+                data = mapOf("id" to playlistId.toString()), maxRetries = 0,
             ),
         )
     }
 
-    public suspend fun addSongs(playlistId: Long, songIds: List<Long>) {
-        editSongs(playlistId, songIds, add = true)
+    public suspend fun addSongs(playlistId: Long, songIds: List<Long>, scope: SessionInfo? = null) {
+        editSongs(playlistId, songIds, add = true, scope = scope)
     }
 
     public suspend fun removeSongs(playlistId: Long, songIds: List<Long>) {
         editSongs(playlistId, songIds, add = false)
     }
 
-    private suspend fun editSongs(playlistId: Long, songIds: List<Long>, add: Boolean) {
+    private suspend fun editSongs(playlistId: Long, songIds: List<Long>, add: Boolean, scope: SessionInfo? = null) {
         require(playlistId > 0 && songIds.isNotEmpty() && songIds.all { it > 0 })
         val tracks = songIds.joinToString(",") { """{"type":3,"id":"$it"}""" }
         transport.request(
             NcmRequest(
                 path = if (add) "/weapi/playlist/track/add" else "/weapi/playlist/track/delete",
-                data = mapOf("tracks" to "[$tracks]"),
+                data = mapOf("id" to playlistId.toString(), "tracks" to "[$tracks]"), maxRetries = 0,
+                expectedAccountId = scope?.accountId, expectedGeneration = scope?.generation,
             ),
         )
+    }
+
+    public suspend fun rename(playlistId: Long, name: String, scope: SessionInfo? = null) {
+        require(playlistId > 0 && name.isNotBlank() && name.trim().length <= 100)
+        updateField("/api/playlist/update/name", playlistId, "name", name.trim(), scope)
+    }
+    public suspend fun updateDescription(playlistId: Long, description: String, scope: SessionInfo? = null) {
+        require(playlistId > 0 && description.length <= 1000)
+        updateField("/api/playlist/desc/update", playlistId, "desc", description, scope)
+    }
+    public suspend fun updateTags(playlistId: Long, tags: List<String>, scope: SessionInfo? = null) {
+        require(playlistId > 0 && tags.size <= 3 &&
+            tags.distinct().size == tags.size && tags.all { it.isNotBlank() && ';' !in it && it.length <= 30 })
+        updateField("/api/playlist/tags/update", playlistId, "tags", tags.joinToString(";"), scope)
+    }
+    private suspend fun updateField(path: String, id: Long, field: String, value: String, scope: SessionInfo?) {
+        transport.request(NcmRequest(path, mapOf("id" to id, field to value),
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI, maxRetries = 0,
+            expectedAccountId = scope?.accountId, expectedGeneration = scope?.generation))
+    }
+    public suspend fun reorderPlaylists(ids: List<Long>, scope: SessionInfo? = null) {
+        require(ids.isNotEmpty() && ids.size <= 1000 && ids.all { it > 0 } && ids.distinct().size == ids.size)
+        transport.request(NcmRequest("/weapi/playlist/order/update",
+            mapOf("ids" to local.salt.netease.ncmapi.internal.idsJson(ids)), maxRetries = 0,
+            expectedAccountId = scope?.accountId, expectedGeneration = scope?.generation))
+    }
+    public suspend fun reorderTracks(playlistId: Long, ids: List<Long>, scope: SessionInfo? = null) {
+        require(playlistId > 0 && ids.isNotEmpty() && ids.size <= 10000 &&
+            ids.all { it > 0 } && ids.distinct().size == ids.size)
+        transport.request(NcmRequest("/api/playlist/manipulate/tracks",
+            mapOf("pid" to playlistId, "trackIds" to local.salt.netease.ncmapi.internal.idsJson(ids), "op" to "update"),
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI, maxRetries = 0,
+            expectedAccountId = scope?.accountId, expectedGeneration = scope?.generation))
+    }
+
+    public suspend fun collectedArtists(offset: Int = 0, limit: Int = 25): Page<local.salt.netease.ncmapi.model.Artist> {
+        val root = collectionResponse("/weapi/artist/sublist", offset, limit)
+        return Page(root.objects("data").map { local.salt.netease.ncmapi.internal.artistFrom(it) }.filter { it.id > 0 },
+            offset, limit, root.bool("hasMore") ?: false, root.int("count"))
+    }
+
+    public suspend fun collectedAlbums(offset: Int = 0, limit: Int = 25): Page<local.salt.netease.ncmapi.model.Album> {
+        val root = collectionResponse("/weapi/album/sublist", offset, limit)
+        return Page(root.objects("data").map { local.salt.netease.ncmapi.internal.albumFrom(it) }.filter { it.id > 0 },
+            offset, limit, root.bool("hasMore") ?: false, root.int("count"))
+    }
+
+    private suspend fun collectionResponse(path: String, offset: Int, limit: Int): JsonObject {
+        require(offset >= 0 && limit in 1..100)
+        val root = transport.request(NcmRequest(path,
+            mapOf("limit" to limit, "offset" to offset, "total" to true), maxRetries = 0)).body
+        if (root["data"] !is kotlinx.serialization.json.JsonArray) {
+            throw NcmException(NcmException.Kind.DECODE, "The collection response omitted data")
+        }
+        return root
+    }
+
+    public suspend fun setArtistSubscribed(id: Long, subscribed: Boolean, scope: SessionInfo? = null) {
+        require(id > 0)
+        transport.request(NcmRequest("/weapi/artist/" + if (subscribed) "sub" else "unsub",
+            mapOf("artistId" to id, "artistIds" to "[$id]"), maxRetries = 0,
+            expectedAccountId = scope?.accountId, expectedGeneration = scope?.generation))
+    }
+
+    public suspend fun setAlbumSubscribed(id: Long, subscribed: Boolean, scope: SessionInfo? = null) {
+        require(id > 0)
+        transport.request(NcmRequest("/weapi/album/" + if (subscribed) "sub" else "unsub",
+            mapOf("id" to id), maxRetries = 0,
+            expectedAccountId = scope?.accountId, expectedGeneration = scope?.generation))
     }
 
     private suspend fun metadata(playlistId: Long): JsonObject {

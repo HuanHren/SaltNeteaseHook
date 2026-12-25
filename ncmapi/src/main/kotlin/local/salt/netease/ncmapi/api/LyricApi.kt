@@ -23,6 +23,44 @@ public class LyricApi internal constructor(private val transport: NcmTransport) 
         return lyric
     }
 
+    /** Read-only personal lyric notebook, only for the active authenticated account. */
+    public suspend fun marks(songId: Long): kotlinx.serialization.json.JsonObject {
+        require(songId > 0)
+        return transport.request(NcmRequest("/api/song/play/lyrics/mark/song",
+            mapOf("songId" to songId), sessionMode = SessionMode.REQUIRED,
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI)).body
+    }
+
+    public suspend fun notebook(limit: Int = 10, offset: Int = 0): kotlinx.serialization.json.JsonObject {
+        require(limit in 1..50 && offset >= 0)
+        return transport.request(NcmRequest("/api/song/play/lyrics/mark/user/page",
+            mapOf("limit" to limit, "offset" to offset), sessionMode = SessionMode.REQUIRED,
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI)).body
+    }
+
+    public suspend fun saveMark(songId: Long, lines: List<local.salt.netease.ncmapi.model.LyricMarkLine>,
+        expectedAccountId: Long, expectedGeneration: Long,
+        markId: String? = null): kotlinx.serialization.json.JsonObject {
+        require(songId > 0 && lines.isNotEmpty() && lines.size <= 20)
+        require(expectedAccountId > 0 && expectedGeneration >= 0)
+        require(lines.all { it.startTimeStamp >= 0 && it.originalLyricsText.isNotBlank() })
+        val data = local.salt.netease.ncmapi.internal.NcmJson.encodeToString(
+            kotlinx.serialization.builtins.ListSerializer(local.salt.netease.ncmapi.model.LyricMarkLine.serializer()), lines)
+        return transport.request(NcmRequest("/api/song/play/lyrics/mark/add",
+            mapOf("songId" to songId, "data" to data, "markId" to markId.orEmpty()),
+            sessionMode = SessionMode.REQUIRED, maxRetries = 0,
+            expectedAccountId = expectedAccountId, expectedGeneration = expectedGeneration,
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI)).body
+    }
+
+    public suspend fun deleteMark(markId: String, expectedAccountId: Long, expectedGeneration: Long): kotlinx.serialization.json.JsonObject {
+        require(markId.isNotBlank() && expectedAccountId > 0 && expectedGeneration >= 0)
+        return transport.request(NcmRequest("/api/song/play/lyrics/mark/del",
+            mapOf("markIds" to markId), sessionMode = SessionMode.REQUIRED, maxRetries = 0,
+            expectedAccountId = expectedAccountId, expectedGeneration = expectedGeneration,
+            crypto = local.salt.netease.ncmapi.transport.RequestCrypto.EAPI)).body
+    }
+
     private suspend fun fetch(songId: Long, enhanced: Boolean): Lyric {
         require(songId > 0)
         val fields = if (enhanced) {

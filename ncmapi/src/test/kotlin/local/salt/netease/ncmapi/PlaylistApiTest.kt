@@ -2,6 +2,14 @@ package local.salt.netease.ncmapi
 
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.forms.FormDataContent
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import local.salt.netease.ncmapi.internal.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.IvParameterSpec
+import javax.crypto.spec.SecretKeySpec
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
@@ -82,6 +90,35 @@ class PlaylistApiTest {
         assertEquals(4, calls)
         transport.close()
     }
+
+    @Test
+    fun trackMutationsCarryExactPlaylistIdAndRequestedIds() = runTest {
+        val paths = mutableListOf<String>()
+        val transport = mockTransport(MockEngine { request ->
+            val params = requireNotNull((request.body as FormDataContent).formData["params"])
+            val body = Json.parseToJsonElement(decrypt(decrypt(params, TEST_SECRET),
+                "0CoJUm6Qyw8W8jud")).jsonObject
+            val tracks = requireNotNull(body["tracks"]?.jsonPrimitive?.content)
+            assertEquals("9123456789", body["id"]?.jsonPrimitive?.content)
+            assertEquals(Json.parseToJsonElement("""[{"type":3,"id":"101"},{"type":3,"id":"202"}]"""),
+                Json.parseToJsonElement(tracks))
+            paths += request.url.encodedPath
+            respond("""{"code":200}""")
+        })
+        val api = PlaylistApi(transport, SongApi(transport))
+        api.addSongs(9123456789, listOf(101, 202),
+            local.salt.netease.ncmapi.session.SessionInfo(42, 1, true))
+        api.removeSongs(9123456789, listOf(101, 202))
+        assertEquals(listOf("/weapi/playlist/track/add", "/weapi/playlist/track/delete"), paths)
+        transport.close()
+    }
+
+    private fun decrypt(encoded: String, key: String): String =
+        Cipher.getInstance("AES/CBC/PKCS5Padding").run {
+            init(Cipher.DECRYPT_MODE, SecretKeySpec(key.toByteArray(), "AES"),
+                IvParameterSpec("0102030405060708".toByteArray()))
+            doFinal(Base64.decode(encoded)).toString(Charsets.UTF_8)
+        }
 
     private fun largePlaylist(): JsonObject = buildJsonObject {
         put("code", JsonPrimitive(200))

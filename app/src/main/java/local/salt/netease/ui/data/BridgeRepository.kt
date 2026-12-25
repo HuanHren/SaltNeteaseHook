@@ -15,18 +15,48 @@ import local.salt.netease.ui.model.SongUi
 import local.salt.netease.ui.model.UiSettings
 import local.salt.netease.playback.PlaybackState
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.MutableStateFlow
+import local.salt.netease.ncmapi.session.SessionInfo
 
 /** UI-facing facade. Netease protocol, audio delivery and host IPC remain behind this boundary. */
+private val AnonymousSessionScope: StateFlow<SessionInfo> = MutableStateFlow(SessionInfo())
+
 interface BridgeRepository {
+    /** Credential-free identity, including re-login of the same account. */
+    val accountSessions: StateFlow<SessionInfo> get() = AnonymousSessionScope
     val account: StateFlow<AccountUi?>
     val handoff: StateFlow<HandoffUiState>
 
+    suspend fun trashFmSong(target: local.salt.netease.ui.model.FmTrashTarget) {
+        throw UnsupportedOperationException("私人 FM 垃圾桶暂不可用")
+    }
     suspend fun dailySongs(): List<SongUi>
     suspend fun recommendedPlaylists(): List<PlaylistUi>
     suspend fun rankings(): List<PlaylistUi>
     suspend fun hotPlaylists(): List<PlaylistUi>
     suspend fun personalFm(): List<SongUi>
     suspend fun personalRoam(cursor: String? = null): RoamResult
+    suspend fun refreshDailySongs(): List<SongUi> = dailySongs()
+    suspend fun dislikeDailySong(songId: Long, scope: SessionInfo): SongUi? =
+        throw UnsupportedOperationException("每日推荐反馈暂不可用")
+    suspend fun discoverExtras(
+        section: local.salt.netease.ui.model.DiscoverySection,
+        selection: String? = null,
+    ): local.salt.netease.ui.model.DiscoveryExtras =
+        throw UnsupportedOperationException("当前发现分区暂不可用")
+    suspend fun discoverMore(section: local.salt.netease.ui.model.DiscoverySection, selection: String?, cursor: Long): local.salt.netease.ui.model.DiscoveryExtras =
+        throw UnsupportedOperationException("当前发现分区没有后续数据")
+    suspend fun personalRoamMode(mode: local.salt.netease.ncmapi.model.RoamingMode, scene: String?): RoamResult =
+        personalRoam()
+
+    suspend fun defaultSearchKeyword(): String? = null
+    suspend fun typedSearchSuggestions(query: String): List<local.salt.netease.ui.model.SearchSuggestionUi> =
+        searchSuggestions(query).map { local.salt.netease.ui.model.SearchSuggestionUi(it) }
+    suspend fun heartModeBatch(accountId: Long, playlistId: Long, seedSongId: Long): local.salt.netease.ui.model.HeartModeBatch =
+        throw UnsupportedOperationException("当前服务暂不支持心动模式")
+    suspend fun playHeartModeBatch(batch: local.salt.netease.ui.model.HeartModeBatch) {
+        throw UnsupportedOperationException("当前服务暂不支持心动模式")
+    }
 
     suspend fun searchSuggestions(query: String): List<String>
     suspend fun hotSearch(): List<String>
@@ -55,7 +85,40 @@ interface BridgeRepository {
     suspend fun pollQrChallenge(state: QrLoginUiState): QrLoginUiState
     suspend fun logout()
     suspend fun refreshAccount(): AccountUi?
+    suspend fun renewAccount(): AccountUi? = refreshAccount()
+    suspend fun vipDetails(): local.salt.netease.ncmapi.model.VipDetails =
+        throw UnsupportedOperationException("Vip details unavailable")
+    suspend fun accountLevel(): local.salt.netease.ncmapi.model.AccountLevel =
+        throw UnsupportedOperationException("Account level unavailable")
+    suspend fun listeningReport(period: local.salt.netease.ncmapi.model.ListeningPeriod): local.salt.netease.ncmapi.model.ListeningReport =
+        throw UnsupportedOperationException("Listening report unavailable")
+    fun captureAccountScope(): SessionInfo? = null
+    suspend fun updatePlaylistName(id: Long, name: String, scope: SessionInfo) { throw UnsupportedOperationException("Playlist editing unavailable") }
+    suspend fun updatePlaylistDescription(id: Long, desc: String, scope: SessionInfo) { throw UnsupportedOperationException("Playlist editing unavailable") }
+    suspend fun updatePlaylistTags(id: Long, tags: List<String>, scope: SessionInfo) { throw UnsupportedOperationException("Playlist editing unavailable") }
+    suspend fun importPlaylistSongIds(id: Long, ids: List<Long>, scope: SessionInfo) { throw UnsupportedOperationException("Import unavailable") }
+    suspend fun reorderPlaylistTracks(id: Long, ids: List<Long>, scope: SessionInfo) { throw UnsupportedOperationException("Playlist editing unavailable") }
+    suspend fun collectedArtistPage(offset: Int): local.salt.netease.ncmapi.model.Page<local.salt.netease.ncmapi.model.Artist> =
+        throw UnsupportedOperationException("Collection unavailable")
+    suspend fun collectedAlbumPage(offset: Int): local.salt.netease.ncmapi.model.Page<local.salt.netease.ncmapi.model.Album> =
+        throw UnsupportedOperationException("Collection unavailable")
+    suspend fun setArtistCollection(id: Long, subscribed: Boolean, scope: SessionInfo) { throw UnsupportedOperationException("Collection unavailable") }
+    suspend fun setAlbumCollection(id: Long, subscribed: Boolean, scope: SessionInfo) { throw UnsupportedOperationException("Collection unavailable") }
+
     suspend fun setLiked(song: SongUi, liked: Boolean)
+    suspend fun songMetadata(song: SongUi): local.salt.netease.ui.model.SongMetadataUi =
+        local.salt.netease.ui.model.SongMetadataUi(song)
+    suspend fun chorusSegment(song: SongUi): local.salt.netease.ncmapi.model.ChorusSegment? =
+        throw UnsupportedOperationException("副歌信息暂不可用")
+    suspend fun dynamicCoverMetadata(song: SongUi): local.salt.netease.ncmapi.model.DynamicCoverMetadata? =
+        throw UnsupportedOperationException("动态封面信息暂不可用")
+    suspend fun wikiSummaryText(song: SongUi): List<String> =
+        throw UnsupportedOperationException("音乐百科暂不可用")
+    fun lyricMarkIdentity(): Pair<Long, Long>? = null
+    suspend fun saveLyricMark(song: SongUi, line: local.salt.netease.ui.model.TimedLyricLineUi,
+        identity: Pair<Long, Long>) {
+        error("歌词摘录暂不可用")
+    }
     suspend fun lyricPreview(song: SongUi): local.salt.netease.ui.model.LyricPreviewUi
     suspend fun setQuality(level: String)
     fun setPlaybackReporting(enabled: Boolean)

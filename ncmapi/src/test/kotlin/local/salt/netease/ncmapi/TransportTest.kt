@@ -13,6 +13,7 @@ import kotlinx.coroutines.test.runTest
 import local.salt.netease.ncmapi.error.NcmException
 import local.salt.netease.ncmapi.transport.NcmLogger
 import local.salt.netease.ncmapi.transport.NcmRequest
+import local.salt.netease.ncmapi.transport.ResponseCookieMode
 import local.salt.netease.ncmapi.transport.TransportConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -57,12 +58,13 @@ class TransportTest {
     }
 
     @Test
-    fun rateLimitHonorsRetryCap() = runTest {
+    fun rateLimitStopsImmediatelyWithoutOverridingServer() = runTest {
         var calls = 0
         val transport = mockTransport(
             MockEngine {
                 calls++
-                respond("", status = HttpStatusCode.TooManyRequests)
+                respond("", status = HttpStatusCode.TooManyRequests,
+                    headers = headersOf(HttpHeaders.RetryAfter, "300"))
             },
             config = TransportConfig(
                 baseUrl = "http://localhost", maxRetries = 2,
@@ -71,7 +73,73 @@ class TransportTest {
         )
         val error = assertFailsWith<NcmException> { transport.request(NcmRequest("/weapi/test")) }
         assertEquals(NcmException.Kind.RATE_LIMITED, error.kind)
-        assertEquals(3, calls)
+        assertEquals(1, calls)
+        transport.close()
+    }
+
+    @Test
+    fun businessRateLimitAlsoStopsImmediately() = runTest {
+        var calls = 0
+        val transport = mockTransport(MockEngine {
+            calls++
+            respond("""{"code":429}""")
+        }, config = TransportConfig(baseUrl = "http://localhost", maxRetries = 2,
+            retryBaseDelayMillis = 0, maxRetryDelayMillis = 0))
+        assertEquals(NcmException.Kind.RATE_LIMITED,
+            assertFailsWith<NcmException> { transport.request(NcmRequest("/weapi/test")) }.kind)
+        assertEquals(1, calls)
+        transport.close()
+    }
+
+    @Test
+    fun accountSwitchBeforeRetryDoesNotReplayOldCookie() = runTest {
+        var calls = 0
+        val session = testSession()
+        val transport = mockTransport(MockEngine {
+            calls++
+            session.clearLocal()
+            throw IOException("stopped")
+        }, sessions = session, config = TransportConfig(baseUrl = "http://localhost", maxRetries = 2,
+            retryBaseDelayMillis = 0, maxRetryDelayMillis = 0))
+        assertEquals(NcmException.Kind.STALE_ACCOUNT,
+            assertFailsWith<NcmException> { transport.request(NcmRequest("/weapi/test")) }.kind)
+        assertEquals(1, calls)
+        transport.close()
+    }
+
+    @Test
+    fun authenticatedDiscardModeRejectsStaleSuccessfulResponse() = runTest {
+        val session = testSession()
+        val transport = mockTransport(MockEngine {
+            session.clearLocal()
+            respond("""{"code":200}""")
+        }, sessions = session)
+        assertEquals(NcmException.Kind.STALE_ACCOUNT,
+            assertFailsWith<NcmException> {
+                transport.request(NcmRequest("/weapi/test", cookieMode = ResponseCookieMode.DISCARD))
+            }.kind)
+        transport.close()
+    }
+
+    @Test
+    fun expectedConfirmationAccountAndGenerationAreCheckedBeforeSending() = runTest {
+        var calls = 0
+        val session = testSession(accountId = 42, generation = 1)
+        val transport = mockTransport(MockEngine {
+            calls++
+            respond("""{"code":200}""")
+        }, sessions = session)
+        for (request in listOf(
+            NcmRequest("/weapi/write", expectedAccountId = 43, expectedGeneration = 1),
+            NcmRequest("/weapi/write", expectedAccountId = 42, expectedGeneration = 2),
+        )) {
+            assertEquals(NcmException.Kind.STALE_ACCOUNT,
+                assertFailsWith<NcmException> { transport.request(request) }.kind)
+        }
+        assertEquals(0, calls)
+        assertEquals(200, transport.request(NcmRequest("/weapi/write",
+            maxRetries = 0, expectedAccountId = 42, expectedGeneration = 1)).code)
+        assertEquals(1, calls)
         transport.close()
     }
 
