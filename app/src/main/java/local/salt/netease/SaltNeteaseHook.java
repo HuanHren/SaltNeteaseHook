@@ -13,7 +13,7 @@ import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 import local.salt.netease.host.HostObservationRegistry;
 import local.salt.netease.host.HostServiceKeeper;
-import local.salt.netease.host.Salt1300Contract;
+import local.salt.netease.host.SaltHostContract;
 import local.salt.netease.host.SaltPlayer1300Adapter;
 import local.salt.netease.diagnostics.PlaybackDiagnostics;
 import local.salt.netease.handoff.HostBridgeConnector;
@@ -22,7 +22,6 @@ import local.salt.netease.handoff.HostBridgeConnector;
 public final class SaltNeteaseHook implements IXposedHookLoadPackage {
     static final String TARGET_PACKAGE = "com.salt.music";
     static final String MAIN_ACTIVITY = "com.salt.music.ui.MainActivity";
-    private static final long TARGET_VERSION_CODE = 2026122201L;
     private static final String TAG = "SaltNeteaseHook";
     private static boolean initialized;
     private static boolean unsupported;
@@ -61,7 +60,7 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                     initializeForSupportedHost(activity);
                 }
             });
-            XposedBridge.log(TAG + ": installed for Salt Player 13.0.0 (2026122201)");
+            XposedBridge.log(TAG + ": lifecycle hooks installed; host ABI checked on start");
         } catch (Throwable throwable) {
             XposedBridge.log(TAG + ": initialization failed");
             XposedBridge.log(throwable);
@@ -82,7 +81,8 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                     TARGET_PACKAGE, 0);
             long versionCode = Build.VERSION.SDK_INT >= 28
                     ? info.getLongVersionCode() : info.versionCode;
-            if (versionCode != TARGET_VERSION_CODE) {
+            SaltHostContract contract = SaltHostContract.forVersion(versionCode);
+            if (contract == null) {
                 unsupported = true;
                 HostObservationRegistry.beginHostInitialization(false);
                 PlaybackDiagnostics.record(null, null,
@@ -94,10 +94,10 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
             }
             PlaybackDiagnostics.success(null, null,
                     PlaybackDiagnostics.Stage.HOST_VERSION_CHECKED, 0L,
-                    "versionCode=" + versionCode);
+                    "versionCode=" + versionCode + " profile=" + contract.versionName);
             ClassLoader classLoader = activity.getClassLoader();
-            HostObservationRegistry.beginHostInitialization(true);
-            installObserverHooks(classLoader);
+            HostObservationRegistry.beginHostInitialization(contract);
+            installObserverHooks(classLoader, contract);
             initialized = true;
             HostUi.attach(activity);
             HostServiceKeeper.connect(activity);
@@ -130,9 +130,9 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
         }
     }
 
-    private static void installObserverHooks(ClassLoader classLoader) {
+    private static void installObserverHooks(ClassLoader classLoader, SaltHostContract contract) {
         boolean queue = installHook("queue publication", () -> XposedHelpers.findAndHookMethod(
-                Salt1300Contract.QUEUE_CLASS, classLoader, Salt1300Contract.QUEUE_PUBLICATION,
+                contract.QUEUE_CLASS, classLoader, contract.QUEUE_PUBLICATION,
                 new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
@@ -141,16 +141,16 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                 }));
         HostObservationRegistry.setQueueObservation(queue);
         boolean playback = installHook("playback publication", () -> XposedHelpers.findAndHookMethod(
-                Salt1300Contract.CONTROLLER_CLASS, classLoader,
-                Salt1300Contract.PLAYBACK_PUBLICATION, boolean.class, new XC_MethodHook() {
+                contract.CONTROLLER_CLASS, classLoader,
+                contract.PLAYBACK_PUBLICATION, boolean.class, new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {
                         SaltPlayer1300Adapter.onHostPlaybackChanged();
                     }
                 }));
         boolean mediaSession = installHook("media session publication", () -> XposedHelpers.findAndHookMethod(
-                Salt1300Contract.MEDIA_SESSION_CLASS, classLoader,
-                Salt1300Contract.MEDIA_SESSION_PUBLICATION,
+                contract.MEDIA_SESSION_CLASS, classLoader,
+                contract.MEDIA_SESSION_PUBLICATION,
                 "android.support.v4.media.session.PlaybackStateCompat", new XC_MethodHook() {
                     @Override
                     protected void afterHookedMethod(MethodHookParam param) {

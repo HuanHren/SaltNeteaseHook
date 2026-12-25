@@ -304,7 +304,7 @@ class NcmBridgeRepository private constructor(
             local.salt.netease.ui.model.HostDiagnostics(
                 installed = true,
                 version = "${info.versionName} ($versionCode)",
-                compatible = versionCode == 2026122201L,
+                compatible = local.salt.netease.host.SaltHostContract.forVersion(versionCode) != null,
                 queue = capabilities.hasQueueSubmission(),
                 playback = capabilities.hasPlaybackObservation(),
             )

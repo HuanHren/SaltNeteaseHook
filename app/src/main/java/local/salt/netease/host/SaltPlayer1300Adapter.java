@@ -117,6 +117,9 @@ public class SaltPlayer1300Adapter implements HostAdapter {
     }
 
     protected final void startLegacyUri(String uri) {
+        if (HostObservationRegistry.getContract() == null) {
+            throw new IllegalStateException("椒盐宿主版本不受支持");
+        }
         validateUri(uri);
         Intent intent = new Intent();
         intent.setClassName(TARGET_PACKAGE, MUSIC_SERVICE);
@@ -187,9 +190,10 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         private final Context context;
         private final ClassLoader classLoader;
         private final Salt1300HostStateReader stateReader;
+        private final SaltHostContract contract;
         private final Object initializationLock = new Object();
 
-        private Class<?> controllerClass;
+        private volatile Class<?> controllerClass;
         private Class<?> hostSongClass;
         private Method submitMethod;
         private Throwable contractError;
@@ -199,12 +203,13 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         RealHost(Context context, ClassLoader classLoader) {
             this.context = context;
             this.classLoader = classLoader;
-            this.stateReader = new Salt1300HostStateReader(classLoader);
+            this.contract = HostObservationRegistry.getContract();
+            this.stateReader = new Salt1300HostStateReader(classLoader, contract);
         }
 
         @Override
         public HostCapabilities getCapabilities() {
-            if (!HostObservationRegistry.isVersionSupported()) {
+            if (contract == null || HostObservationRegistry.getContract() != contract) {
                 return HostObservationRegistry.capabilities(false);
             }
             initializeContract();
@@ -216,11 +221,11 @@ public class SaltPlayer1300Adapter implements HostAdapter {
             requireContract();
             boolean serviceReady = HostObservationRegistry.isServiceReady();
             Object initialized = XposedHelpers.callStaticMethod(
-                    controllerClass, Salt1300Contract.CONTROLLER_READY);
+                    controllerClass, contract.CONTROLLER_READY);
             Object controller = XposedHelpers.getStaticObjectField(
-                    controllerClass, Salt1300Contract.CONTROLLER_INSTANCE);
+                    controllerClass, contract.CONTROLLER_INSTANCE);
             Object queueFlow = XposedHelpers.getStaticObjectField(
-                    controllerClass, Salt1300Contract.QUEUE_FLOW);
+                    controllerClass, contract.QUEUE_FLOW);
             Object queueValue = queueFlow == null ? null
                     : XposedHelpers.callMethod(queueFlow, "getValue");
             String readiness = "service=" + serviceReady + " transitionIdle=" + initialized
@@ -248,7 +253,7 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         public void submit(QueueSnapshot snapshot) throws Exception {
             requireContract();
             Object controller = XposedHelpers.getStaticObjectField(
-                    controllerClass, Salt1300Contract.CONTROLLER_INSTANCE);
+                    controllerClass, contract.CONTROLLER_INSTANCE);
             if (controller == null) {
                 throw new IllegalStateException("Salt controller is not ready");
             }
@@ -279,22 +284,30 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         @Override
         public void pause() throws Exception {
             requireContract();
-            XposedHelpers.callStaticMethod(controllerClass, Salt1300Contract.PAUSE);
+            XposedHelpers.callStaticMethod(controllerClass, contract.PAUSE);
         }
 
         void setQueueMode(int mode) throws Exception {
             requireContract();
             Class<?> modeClass = XposedHelpers.findClass(
-                    Salt1300Contract.PLAYBACK_MODE_CLASS, classLoader);
+                    contract.PLAYBACK_MODE_CLASS, classLoader);
             String name = mode == 1 ? "REPEAT_ONE" : mode == 2 ? "RANDOM" : "CIRCLE";
-            Object value = XposedHelpers.getStaticObjectField(modeClass, name);
-            XposedHelpers.callStaticMethod(controllerClass, Salt1300Contract.CHANGE_PLAYBACK_MODE,
+            Object value = null;
+            // R8 renames enum fields; Enum.name() retains the actual semantic label.
+            for (Object candidate : modeClass.getEnumConstants()) {
+                if (name.equals(((Enum<?>) candidate).name())) {
+                    value = candidate;
+                    break;
+                }
+            }
+            if (value == null) throw new IllegalStateException("椒盐播放模式不可用");
+            XposedHelpers.callStaticMethod(controllerClass, contract.CHANGE_PLAYBACK_MODE,
                     new Class<?>[]{modeClass}, value);
         }
 
         @Override
         public String getDiagnosticHint() {
-            if (!HostObservationRegistry.isVersionSupported()) {
+            if (contract == null || HostObservationRegistry.getContract() != contract) {
                 return "宿主版本开关未启用";
             }
             initializeContract();
@@ -329,6 +342,9 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         }
 
         void startService(String action) {
+            if (contract == null || HostObservationRegistry.getContract() != contract) {
+                throw new IllegalStateException("椒盐宿主版本不受支持");
+            }
             Intent intent = new Intent();
             intent.setClassName(TARGET_PACKAGE, MUSIC_SERVICE);
             intent.setAction(action);
@@ -339,6 +355,9 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         }
 
         private void requireContract() throws Exception {
+            if (contract == null || HostObservationRegistry.getContract() != contract) {
+                throw new IllegalStateException("椒盐宿主版本不受支持");
+            }
             initializeContract();
             if (contractError != null) {
                 throw new IllegalStateException("椒盐播放控制不可用", contractError);
@@ -354,14 +373,21 @@ public class SaltPlayer1300Adapter implements HostAdapter {
                     return;
                 }
                 try {
-                    controllerClass = XposedHelpers.findClass(
-                            Salt1300Contract.CONTROLLER_CLASS, classLoader);
+                    Class<?> candidate = XposedHelpers.findClass(
+                            contract.CONTROLLER_CLASS, classLoader);
                     hostSongClass = XposedHelpers.findClass(
-                            Salt1300Contract.HOST_SONG_CLASS, classLoader);
-                    submitMethod = controllerClass.getMethod(Salt1300Contract.SUBMIT_QUEUE,
-                            controllerClass, List.class, int.class, long.class, long.class,
+                            contract.HOST_SONG_CLASS, classLoader);
+                    hostSongClass.getConstructor(HostSongSpec.CONSTRUCTOR_TYPES);
+                    submitMethod = candidate.getMethod(contract.SUBMIT_QUEUE,
+                            candidate, List.class, int.class, long.class, long.class,
                             int.class);
+                    if (!java.lang.reflect.Modifier.isStatic(submitMethod.getModifiers())
+                            || submitMethod.getReturnType() != void.class) {
+                        throw new NoSuchMethodException("invalid host queue submission signature");
+                    }
+                    stateReader.validateQueueContract(candidate);
                     contractError = null;
+                    controllerClass = candidate;
                 } catch (Throwable error) {
                     controllerClass = null;
                     hostSongClass = null;

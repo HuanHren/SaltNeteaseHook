@@ -1,17 +1,17 @@
 # 椒盐网易云桥（Salt Netease Hook）
 
-面向 **Salt Player / 椒盐音乐 Android 13.0.0** 的独立 LSPosed 模块。模块自有 SaltUI 界面负责账号、搜索、曲库和音源，椒盐负责唯一的原生队列、解码与播放核心。
+面向 **Salt Player / 椒盐音乐 Android 13.0.0 / 13.1.0** 的独立 LSPosed 模块。模块自有 SaltUI 界面负责账号、搜索、曲库和音源，椒盐负责唯一的原生队列、解码与播放核心。
 
 这是非官方模块，不修改或重打包椒盐音乐 APK，也不隶属于椒盐音乐或网易云音乐。
 
 ## 适配基线
 
 - 包名：`com.salt.music`
-- 版本：`13.0.0`
-- versionCode：`2026122201`
-- 用户提供的官方 APK SHA-256：`e76af7fe5c83c0386963a9f171628db015db0afa84ad3eeef6f3f2fa22e38d43`
+- 旧版：`13.0.0` / `2026122201`（保留原适配）
+- 新版：`13.1.0` / `2026122401`（APK SHA-256 `c2353bb3ba39495aaa7061607b12a314a5885e73a715fccde1af60d059566a46`）
+- 新版已完成静态 DEX ABI 核对，实际悬浮入口、播放、歌词和封面待真机验证。
 - 模块不限定 CPU 架构；参考宿主安装包为 `arm64-v8a`
-- 当前模块版本：`1.0.0-beta.1` (7)
+- 当前模块版本：`1.0.0-beta.3` (9)
 
 ## 功能
 
@@ -33,7 +33,7 @@
 
 正式版只提供两种椒盐原生路径：
 
-1. **椒盐 DIRECT**：把完整候选队列和指定起播位置交给椒盐 13.0.0。HTTP 成功、宿主接收、队列确认与实际播放分别记录。
+1. **椒盐 DIRECT**：把完整候选队列和指定起播位置交给已适配版本的椒盐。HTTP 成功、宿主接收、队列确认与实际播放分别记录。
 2. **椒盐增强·缓存**：完整下载并校验音频后交给椒盐原生服务。真实 Provider 在打开/读取时才解析授权，不提前下载整张歌单。
 
 正式版不再创建模块 `MediaPlayer`、独立音频焦点、播放服务或第二套通知。旧实现可从 Git 历史恢复，不是当前 APK 的播放后备。
@@ -81,8 +81,8 @@ pwsh -ExecutionPolicy Bypass -File .\build.ps1
 
 最终文件：
 
-- Debug：`SaltNeteaseHook-1.0.0-beta.1-debug.apk`
-- Release：`SaltNeteaseHook-1.0.0-beta.1.apk`
+- Debug：`SaltNeteaseHook-1.0.0-beta.3-debug.apk`
+- Release：`SaltNeteaseHook-1.0.0-beta.3.apk`
 
 ## 源码结构
 
@@ -90,7 +90,7 @@ pwsh -ExecutionPolicy Bypass -File .\build.ps1
 - `audio/`：授权、Range、Provider、缓存、过期与 single-flight。
 - `playback/`：不可变队列、entryId、请求/回执与协调状态机。
 - `handoff/`：UID 校验、AIDL、Manifest Provider、URI 授权与宿主桥。
-- `host/`：椒盐 13.0.0 私有适配、Song 映射与真实状态观察。
+- `host/`：椒盐 13.0.0 / 13.1.0 版本化适配、Song 映射与真实状态观察。
 - `metadata/`：封面身份、LRC/YRC/翻译/罗马音与缓存。
 - `ui/`：独立 Activity、SaltUI、ViewModel、Repository 和单向状态。
 - `PlayerController.java`：原生 DIRECT/缓存协调，不含模块播放器。
