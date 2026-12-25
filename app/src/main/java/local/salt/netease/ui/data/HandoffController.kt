@@ -55,6 +55,11 @@ class HandoffController private constructor(context: Context) {
         { client.session.state.value.generation },
         { receipt, snapshot -> publish(receipt, snapshot) },
     )
+    private val lazyContentResolver = object : QueueAudioResolver {
+        override fun resolve(song: Song): QueueAudioResolver.Result = resolveContentAudio(song)
+
+        override fun isLazy(): Boolean = true
+    }
 
     @Volatile private var currentCallback: ((PlaybackReceipt, QueueSnapshot?) -> Unit)? = null
 
@@ -109,9 +114,14 @@ class HandoffController private constructor(context: Context) {
     suspend fun playQueue(songs: List<SongUi>, startIndex: Int) {
         require(songs.isNotEmpty() && startIndex in songs.indices)
         withContext(Dispatchers.IO) { client.session.initialize() }
-        val request = PlaybackRequest.create(songs.map { it.toSongModel() }, startIndex,
-            client.session.state.value.generation, quality.name)
-        coordinator.submit(request, ::resolveContentAudio)
+        val request = PlaybackRequest.create(
+            songs.map { it.toSongModel() },
+            songs.map { it.entryId },
+            startIndex,
+            client.session.state.value.generation,
+            quality.name,
+        )
+        coordinator.submit(request, lazyContentResolver)
     }
 
     fun setQuality(level: AudioLevel) {

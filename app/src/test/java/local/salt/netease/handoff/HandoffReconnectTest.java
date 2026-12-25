@@ -2,6 +2,8 @@ package local.salt.netease.handoff;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertNull;
+import static org.junit.Assert.assertTrue;
 
 import android.content.ComponentName;
 import android.content.Context;
@@ -27,6 +29,7 @@ import local.salt.netease.model.Song;
 import local.salt.netease.playback.PlaybackRequest;
 import local.salt.netease.playback.QueueEntry;
 import local.salt.netease.playback.QueueSnapshot;
+import local.salt.netease.playback.PlaybackState;
 
 @RunWith(RobolectricTestRunner.class)
 @Config(sdk = 34)
@@ -62,6 +65,28 @@ public class HandoffReconnectTest {
                 android.net.Uri.parse(service.submittedManifest));
         assertEquals(snapshot.getRequestId(), delivered.getRequestId());
         assertEquals(1, delivered.getEntries().size());
+    }
+
+    @Test
+    public void connectedServiceWithoutHostEventuallyDeliversPendingSnapshot() throws Exception {
+        TestContext context = new TestContext(true);
+        RemoteHostAdapter adapter = new RemoteHostAdapter(context);
+        adapters.add(adapter);
+        FakeHandoffService service = new FakeHandoffService();
+        service.rejectWithoutHost = 1;
+        adapter.onServiceConnected(component(context), service);
+        List<PlaybackState> states = new ArrayList<>();
+        QueueSnapshot snapshot = snapshot();
+
+        adapter.submit(snapshot, receipt -> states.add(receipt.getState()));
+        assertNull(service.submittedManifest);
+        assertTrue(states.isEmpty());
+
+        Shadows.shadowOf(Looper.getMainLooper()).runToEndOfTasks();
+        assertNotNull(service.submittedManifest);
+        assertEquals(snapshot.getRequestId(), QueueManifestProvider.read(
+                android.net.Uri.parse(service.submittedManifest)).getRequestId());
+        assertTrue(states.isEmpty());
     }
 
     @Test
@@ -128,6 +153,7 @@ public class HandoffReconnectTest {
     private static final class FakeHandoffService extends IHandoffService.Stub {
         private IHostCommand registeredHost;
         private String submittedManifest;
+        private int rejectWithoutHost;
 
         @Override
         public void registerHost(IHostCommand command) {
@@ -146,6 +172,10 @@ public class HandoffReconnectTest {
 
         @Override
         public void submit(String manifestUri, IHostCallback callback) {
+            if (rejectWithoutHost > 0) {
+                rejectWithoutHost--;
+                throw new IllegalStateException(HandoffContract.HOST_NOT_CONNECTED);
+            }
             submittedManifest = manifestUri;
         }
 

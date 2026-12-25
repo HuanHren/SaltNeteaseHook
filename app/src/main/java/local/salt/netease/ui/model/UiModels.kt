@@ -210,6 +210,8 @@ data class LyricPreviewUi(
     val yrc: String? = null,
     val translated: String? = null,
     val romanized: String? = null,
+    val yrcTranslated: String? = null,
+    val yrcRomanized: String? = null,
     val lines: List<TimedLyricLineUi> = emptyList(),
     val error: String? = null,
 )

@@ -46,7 +46,7 @@ public class UserActionApi internal constructor(
                     "alg" to "itembased",
                     "trackId" to songId.toString(),
                     "like" to liked,
-                    "time" to (songDurationMs / 1000).toString(),
+                    "time" to if (songDurationMs > 0) (songDurationMs / 1000).toString() else "3",
                 ),
             ),
         )
@@ -55,7 +55,7 @@ public class UserActionApi internal constructor(
     public suspend fun likedSongIds(userId: Long): List<Long> {
         require(userId > 0)
         val response = transport.request(
-            NcmRequest("/weapi/v1/likelist", mapOf("uid" to userId.toString())),
+            NcmRequest("/weapi/song/like/get", mapOf("uid" to userId.toString())),
         )
         return response.body.array("ids").orEmpty().mapNotNull {
             (it as? JsonPrimitive)?.longOrNull ?: (it as? JsonPrimitive)?.content?.toLongOrNull()

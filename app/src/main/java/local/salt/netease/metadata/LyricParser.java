@@ -20,7 +20,7 @@ public final class LyricParser {
     }
 
     private static final Pattern LRC_TAG = Pattern.compile("\\[(\\d+):(\\d{1,2})(?:[.:](\\d{1,3}))?\\]");
-    private static final Pattern YRC_WORD = Pattern.compile("\\((\\d+),(\\d+)\\)([^(]*)");
+    private static final Pattern YRC_WORD = Pattern.compile("\\((\\d+),(\\d+)(?:,\\d+)?\\)(.*?)(?=\\(\\d+,\\d+(?:,\\d+)?\\)|$)");
     private static final Pattern YRC_HEADER = Pattern.compile("^\\[(\\d+),(\\d+)\\](.*)$");
 
     private LyricParser() {
@@ -71,7 +71,8 @@ public final class LyricParser {
         List<LyricLine> result = new ArrayList<>();
         String[] lines = raw.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         for (String line : lines) {
-            if (line.trim().isEmpty()) {
+            // YRC credit metadata has no timed words.
+            if (line.trim().isEmpty() || line.trim().startsWith("{")) {
                 continue;
             }
             Matcher header = YRC_HEADER.matcher(line);

@@ -106,7 +106,7 @@ public class SearchApi internal constructor(
     }
 
     public suspend fun hotSearches(): List<HotSearch> {
-        val response = transport.request(NcmRequest("/weapi/search/hot/detail",
+        val response = transport.request(NcmRequest("/weapi/hotsearchlist/get",
             sessionMode = SessionMode.OPTIONAL))
         return response.body.objects("data").mapNotNull { item ->
             val word = item.string("searchWord") ?: return@mapNotNull null

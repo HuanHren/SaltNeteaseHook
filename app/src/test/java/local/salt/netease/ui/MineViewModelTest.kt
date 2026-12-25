@@ -12,6 +12,7 @@ import local.salt.netease.ncmapi.model.QrChallenge
 import local.salt.netease.ui.data.BridgeRepository
 import local.salt.netease.ui.data.FakeBridgeRepository
 import local.salt.netease.ui.model.QrLoginUiState
+import local.salt.netease.ui.model.AccountUi
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -40,6 +41,21 @@ class MineViewModelTest {
         assertFalse(result.waiting)
         assertNull(result.qrUrl)
         assertNull(result.challenge)
+    }
+
+    @Test fun failedAccountSwitchKeepsPreviousProfileAndRedactsErrors() = runTest {
+        val original = AccountUi(9, "existing", null, false)
+        val fake = FakeBridgeRepository().apply { account.value = original }
+        val vm = MineViewModel(object : BridgeRepository by fake {
+            override suspend fun loginWithCookie(raw: String): AccountUi =
+                throw IllegalArgumentException("unexpected input: $raw")
+        })
+        runCurrent()
+        vm.loginCookie("test-secret")
+        runCurrent()
+        assertEquals(original, vm.state.value.account)
+        assertFalse(vm.state.value.accountLoading)
+        assertFalse(vm.state.value.accountError!!.contains("test-secret"))
     }
 
     @Test fun cancellingInFlightPollDoesNotRestoreStaleQr() = runTest {

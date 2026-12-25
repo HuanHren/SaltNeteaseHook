@@ -73,7 +73,7 @@ public final class HandoffService extends Service {
             if (host == null) {
                 discardUnusedManifest(manifest);
                 Log.w(TAG, "Queue rejected before manifest read: host is not registered");
-                throw new IllegalStateException("Host adapter is not connected");
+                throw new IllegalStateException(HandoffContract.HOST_NOT_CONNECTED);
             }
             Set<Uri> grantedAudio = new HashSet<>();
             boolean manifestGranted = false;

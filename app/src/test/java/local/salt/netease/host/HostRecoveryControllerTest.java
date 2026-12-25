@@ -67,6 +67,20 @@ public class HostRecoveryControllerTest {
     }
 
     @Test
+    public void advancingPositionIsPublishedWithoutChangingPlaybackState() {
+        submitAndPublishPlaying(snapshot);
+        assertEquals(1, count(PlaybackState.PLAYING));
+
+        host.publishPlayback(snapshot, true, true, false, 2_500L);
+        controller.onHostPlaybackChanged();
+
+        assertEquals(2, count(PlaybackState.PLAYING));
+        PlaybackReceipt latest = receipts.get(receipts.size() - 1);
+        assertEquals(2_500L, latest.getPositionMs());
+        assertMonotonicSequences(receipts);
+    }
+
+    @Test
     public void hostStateLossAndControllerRestartRequireFreshConfirmation() {
         submitAndPublishPlaying(snapshot);
         Object oldController = host.controller;

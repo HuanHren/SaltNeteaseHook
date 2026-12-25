@@ -24,6 +24,16 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
     private final IBinder.DeathRecipient deathRecipient = this::onBinderDied;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
+    private final ReconnectBackoff submissionBackoff = new ReconnectBackoff();
+    private final Runnable retrySubmit = new Runnable() {
+        @Override
+        public void run() {
+            synchronized (RemoteHostAdapter.this) {
+                submissionRetryScheduled = false;
+                forward();
+            }
+        }
+    };
     private final Runnable retryBind = new Runnable() {
         @Override
         public void run() {
@@ -40,6 +50,7 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
     /** True from a successful bindService until disconnect/unbind, including while connected. */
     private boolean binding;
     private boolean retryScheduled;
+    private boolean submissionRetryScheduled;
     private boolean closed;
 
     public RemoteHostAdapter(Context context) {
@@ -101,6 +112,8 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
     @Override
     public synchronized void submit(QueueSnapshot snapshot, Callback callback) {
         reconnectBackoff.reset();
+        submissionBackoff.reset();
+        cancelSubmissionRetry();
         if (pendingSnapshot != null && pendingCallback != null) {
             pendingCallback.onReceipt(PlaybackReceipt.forSnapshot(pendingSnapshot, null, 1L,
                     PlaybackState.CANCELLED, 0L, "已被新的队列请求取代"));
@@ -128,18 +141,55 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
         try {
             service.submit(QueueManifestProvider.put(snapshot).toString(),
                     new CallbackBridge(callback));
+            submissionBackoff.reset();
         } catch (Exception error) {
             Log.w(TAG, "Queue submission failed: " + error.getClass().getSimpleName());
-            callback.onReceipt(PlaybackReceipt.forSnapshot(snapshot, null, 1L, PlaybackState.FAILED,
-                    0L, "宿主服务暂不可用"));
-            if (error instanceof RemoteException) {
-                clearServiceAndRebind();
+            if (isHostNotConnected(error)) {
+                pendingSnapshot = snapshot;
+                pendingCallback = callback;
+                scheduleSubmissionRetry();
+            } else {
+                callback.onReceipt(PlaybackReceipt.forSnapshot(snapshot, null, 1L,
+                        PlaybackState.FAILED, 0L, "宿主服务暂不可用"));
+                if (error instanceof RemoteException) {
+                    clearServiceAndRebind();
+                }
             }
         }
     }
 
+    private boolean isHostNotConnected(Exception error) {
+        return error instanceof IllegalStateException
+                && HandoffContract.HOST_NOT_CONNECTED.equals(error.getMessage());
+    }
+
+    private void scheduleSubmissionRetry() {
+        if (closed || submissionRetryScheduled || pendingSnapshot == null
+                || pendingCallback == null) {
+            return;
+        }
+        long delay = submissionBackoff.nextDelay();
+        if (delay < 0L) {
+            QueueSnapshot snapshot = pendingSnapshot;
+            Callback callback = pendingCallback;
+            pendingSnapshot = null;
+            pendingCallback = null;
+            callback.onReceipt(PlaybackReceipt.forSnapshot(snapshot, null, 1L, PlaybackState.FAILED,
+                    0L, "椒盐宿主连接超时，请重新打开椒盐后重试"));
+            return;
+        }
+        submissionRetryScheduled = true;
+        mainHandler.postDelayed(retrySubmit, delay);
+    }
+
+    private void cancelSubmissionRetry() {
+        submissionRetryScheduled = false;
+        mainHandler.removeCallbacks(retrySubmit);
+    }
+
     @Override
     public synchronized void cancel(String requestId) {
+        cancelSubmissionRetry();
         pendingSnapshot = null;
         pendingCallback = null;
         try {
@@ -202,6 +252,7 @@ public final class RemoteHostAdapter implements HostAdapter, ServiceConnection {
         }
         closed = true;
         cancelRebind();
+        cancelSubmissionRetry();
         pendingSnapshot = null;
         pendingCallback = null;
         try {

@@ -210,14 +210,14 @@ fun BridgeScaffold(
                 ) { key ->
                     when {
                         key.startsWith("artist:") -> ArtistDetailScreen(
-                            id = artistId!!,
+                            id = key.removePrefix("artist:").toLong(),
                             repository = repository,
                             onBack = { artistId = null },
                             onSong = { song -> library.playFrom(listOf(song), 0) },
                             onMore = { song, index, songs -> openMenu(song, index, songs) },
                         )
                         key.startsWith("album:") -> AlbumDetailScreen(
-                            id = albumId!!,
+                            id = key.removePrefix("album:").toLong(),
                             repository = repository,
                             onBack = { albumId = null },
                             onSong = { song -> library.playFrom(listOf(song), 0) },
@@ -261,7 +261,7 @@ fun BridgeScaffold(
                                 openMenu(song, index, libraryState.detail?.songs.orEmpty())
                             },
                             onBatchRemove = { songs ->
-                                playlistId?.let { id -> library.removeSongs(id, songs) }
+                                library.removeSongs(key.removePrefix("playlist:").toLong(), songs)
                             },
                             coverKey = "playlist:$playlistId",
                             sharedTransitionScope = this@SharedTransitionLayout,
@@ -525,6 +525,7 @@ private fun CompactBottomBar(selected: Destination, onSelect: (Destination) -> U
                 modifier = Modifier
                     .weight(1f)
                     .fillMaxHeight()
+                    .clip(RoundedCornerShape(50))
                     .selectable(selected = selected == item, onClick = { onSelect(item) }, role = Role.Tab),
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,

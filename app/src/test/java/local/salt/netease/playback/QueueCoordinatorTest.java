@@ -190,6 +190,46 @@ public class QueueCoordinatorTest {
     }
 
     @Test
+    public void lazyProviderSubmits51EntriesWithoutNetworkResolution() {
+        assertLazyQueueSubmitted(51, 50);
+    }
+
+    @Test
+    public void lazyProviderSubmits500EntriesWithoutNetworkResolution() {
+        assertLazyQueueSubmitted(500, 499);
+    }
+
+    private void assertLazyQueueSubmitted(int size, int startIndex) {
+        AtomicInteger calls = new AtomicInteger();
+        QueueAudioResolver lazy = new QueueAudioResolver() {
+            @Override
+            public Result resolve(Song song) {
+                calls.incrementAndGet();
+                return Result.available("content://local.salt.netease.audio/audio/"
+                        + song.getId(), 0L, null);
+            }
+
+            @Override
+            public boolean isLazy() {
+                return true;
+            }
+        };
+        List<Song> songs = new ArrayList<>();
+        for (int i = 0; i < size; i++) {
+            songs.add(song(i + 1L));
+        }
+        QueueCoordinator coordinator = coordinator(host, direct);
+        coordinator.submit(PlaybackRequest.create(songs, startIndex, 1L, "test"), lazy);
+
+        assertEquals(size, calls.get());
+        assertEquals(1, host.submissions.size());
+        QueueSnapshot snapshot = host.submissions.get(0);
+        assertEquals(size, snapshot.getEntries().size());
+        assertEquals(startIndex, snapshot.getStartIndex());
+        assertNotEquals(PlaybackState.FAILED, coordinator.getState());
+    }
+
+    @Test
     public void emptyAndInvalidRequestsFailWithoutResolving() {
         QueueCoordinator coordinator = coordinator(host, direct);
         coordinator.submit(PlaybackRequest.create(Collections.emptyList(), 0, 1L, "test"), resolver);
@@ -255,6 +295,29 @@ public class QueueCoordinatorTest {
         assertFalse(coordinator.cancel(request.getRequestId()));
         host.emit(host.submissions.get(0), PlaybackState.QUEUE_CONFIRMED, 1L);
         assertEquals(PlaybackState.QUEUE_CONFIRMED, coordinator.getState());
+    }
+
+    @Test
+    public void timeoutAllowsSameContentRetry() throws Exception {
+        CountDownLatch timeout = new CountDownLatch(1);
+        QueueCoordinator coordinator = new QueueCoordinator(host, direct, direct, scheduler,
+                () -> epoch[0], (receipt, snapshot) -> {
+            states.add(receipt);
+            if (receipt.getState() == PlaybackState.TIMEOUT) {
+                timeout.countDown();
+            }
+        }, 20L);
+        PlaybackRequest first = request(0, true);
+        coordinator.submit(first, resolver);
+        assertTrue(timeout.await(2, TimeUnit.SECONDS));
+        PlaybackRequest retry = request(0, true);
+
+        assertFalse(coordinator.isDuplicate(retry));
+        coordinator.submit(retry, resolver);
+
+        assertEquals(2, host.submissions.size());
+        assertEquals(retry.getRequestId(), host.submissions.get(1).getRequestId());
+        assertEquals(PlaybackState.DISPATCHING, coordinator.getState());
     }
 
     @Test

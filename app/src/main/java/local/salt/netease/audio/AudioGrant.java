@@ -27,7 +27,7 @@ public final class AudioGrant {
         this.accountId = accountId;
         this.songId = songId;
         this.sourceInfo = sourceInfo;
-        this.url = validateHttpUrl(url);
+        this.url = secureAudioUrl(url);
         LinkedHashMap<String, String> copy = new LinkedHashMap<>();
         if (headers != null) {
             for (Map.Entry<String, String> entry : headers.entrySet()) {
@@ -87,15 +87,20 @@ public final class AudioGrant {
                 ? Long.MAX_VALUE : resolvedAtMs + lifetimeMs;
     }
 
-    private static String validateHttpUrl(String value) {
+    private static String secureAudioUrl(String value) {
         if (value == null || value.trim().isEmpty()) {
             throw new IllegalArgumentException("Audio URL is required");
         }
         try {
-            URL parsed = new URL(value.trim());
-            if (!"http".equalsIgnoreCase(parsed.getProtocol())
-                    && !"https".equalsIgnoreCase(parsed.getProtocol())) {
-                throw new IllegalArgumentException("Only HTTP(S) audio URLs are supported");
+            String url = value.trim();
+            // The CDN may return HTTP. Keep the signed path and query intact on initial
+            // resolution and refresh, before either a range read or a full download.
+            if (url.regionMatches(true, 0, "http://", 0, 7)) {
+                url = "https://" + url.substring(7);
+            }
+            URL parsed = new URL(url);
+            if (!"https".equalsIgnoreCase(parsed.getProtocol()) || parsed.getHost().isEmpty()) {
+                throw new IllegalArgumentException("An HTTPS audio URL with a host is required");
             }
             return parsed.toExternalForm();
         } catch (MalformedURLException e) {

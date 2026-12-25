@@ -19,6 +19,11 @@ class FakeBridgeRepository : BridgeRepository {
     var likedSongsResult: List<SongUi> = emptyList()
     var likedPlaylist: PlaylistUi = PlaylistUi(1, "Test", null, 1, "me", true, false)
     var detailSongs: List<SongUi> = emptyList()
+    var personalFmImpl: suspend () -> List<SongUi> = { emptyList() }
+    var personalRoamImpl: suspend (String?) -> RoamResult = { RoamResult(false) }
+    var detailImpl: suspend (Long, Int, Int) -> PlaylistDetailUi = { _, _, _ ->
+        PlaylistDetailUi(likedPlaylist, detailSongs, detailSongs.size, likedPlaylist.trackCount, 0)
+    }
 
     override suspend fun dailySongs(): List<SongUi> {
         dailyError?.let { throw it }
@@ -27,8 +32,8 @@ class FakeBridgeRepository : BridgeRepository {
     override suspend fun recommendedPlaylists() = recommendedResult
     override suspend fun rankings() = emptyList<PlaylistUi>()
     override suspend fun hotPlaylists() = emptyList<PlaylistUi>()
-    override suspend fun personalFm() = emptyList<SongUi>()
-    override suspend fun personalRoam(cursor: String?) = RoamResult(false)
+    override suspend fun personalFm() = personalFmImpl()
+    override suspend fun personalRoam(cursor: String?) = personalRoamImpl(cursor)
     override suspend fun searchSuggestions(query: String) = listOf("$query-suggest")
     override suspend fun hotSearch() = emptyList<String>()
     override suspend fun searchHistory() = history.toList()
@@ -48,9 +53,8 @@ class FakeBridgeRepository : BridgeRepository {
     override suspend fun collectedPlaylists() = emptyList<PlaylistUi>()
     override suspend fun likedSongs() = if (account.value == null) emptyList() else likedSongsResult
     override suspend fun recentPlays() = emptyList<SongUi>()
-    override suspend fun playlistDetail(id: Long, offset: Int, limit: Int) = PlaylistDetailUi(
-        likedPlaylist, detailSongs, detailSongs.size, likedPlaylist.trackCount, 0,
-    )
+    override suspend fun playlistDetail(id: Long, offset: Int, limit: Int) =
+        detailImpl(id, offset, limit)
     override suspend fun createPlaylist(name: String) = likedPlaylist
     override suspend fun deletePlaylist(id: Long) = Unit
     override suspend fun setPlaylistSubscribed(id: Long, subscribed: Boolean) = Unit

@@ -4,9 +4,8 @@ import androidx.compose.animation.core.animate
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,13 +23,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.onClick
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.selected
-import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.SaltTheme
@@ -121,25 +117,8 @@ private fun LiquidBottomBarItem(
         modifier = Modifier
             .width(80.dp)
             .fillMaxHeight()
-            .pointerInput(item) {
-                detectTapGestures {
-                    android.util.Log.i("SaltNeteaseNav", "custom tap=$item")
-                    onSelect(item)
-                }
-            }
-            .clickable(role = Role.Tab) {
-                android.util.Log.i("SaltNeteaseNav", "custom clickable=$item")
-                onSelect(item)
-            }
-            .semantics(mergeDescendants = true) {
-                this.selected = selected
-                role = Role.Tab
-                onClick {
-                    android.util.Log.i("SaltNeteaseNav", "semantic click=$item")
-                    onSelect(item)
-                    true
-                }
-            },
+            .clip(RoundedCornerShape(28.dp))
+            .selectable(selected = selected, role = Role.Tab, onClick = { onSelect(item) }),
         contentAlignment = Alignment.Center,
     ) {
         Column(

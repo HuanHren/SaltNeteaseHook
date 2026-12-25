@@ -123,7 +123,13 @@ fun DiscoverScreen(
                 }
             }
             item {
-                Button(onClick = onRoam, text = "私人漫游", appearance = ButtonAppearance.Subtle)
+                Button(
+                    onClick = onRoam,
+                    text = if (state.roamLoading) "正在获取漫游…"
+                    else if (state.roam == null) "获取私人漫游" else "获取下一批漫游",
+                    enabled = !state.roamLoading,
+                    appearance = ButtonAppearance.Subtle,
+                )
             }
             state.roam?.let { roam ->
                 if (!roam.supported) {
@@ -133,11 +139,16 @@ fun DiscoverScreen(
                             detail = roam.message ?: "当前账号或服务暂未提供可靠漫游能力",
                         )
                     }
-                } else if (roam.songs.isNotEmpty()) {
-                    item { SectionTitle("私人漫游") }
-                    items(roam.songs, key = { it.entryId }) { song ->
-                        SongRow(song = song, onClick = { onSong(song) },
-                            onMore = { onMore(song, roam.songs.indexOf(song), roam.songs) })
+                } else {
+                    if (!roam.message.isNullOrBlank()) {
+                        item { MessageBlock("私人漫游加载失败", roam.message, "重试", onRoam) }
+                    }
+                    if (roam.songs.isNotEmpty()) {
+                        item { SectionTitle("私人漫游") }
+                        items(roam.songs, key = { it.entryId }) { song ->
+                            SongRow(song = song, onClick = { onSong(song) },
+                                onMore = { onMore(song, roam.songs.indexOf(song), roam.songs) })
+                        }
                     }
                 }
             }

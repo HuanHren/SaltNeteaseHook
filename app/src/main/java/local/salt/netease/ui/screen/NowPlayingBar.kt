@@ -55,6 +55,8 @@ fun NowPlayingBar(
         Card(
             modifier = Modifier
                 .fillMaxWidth()
+                .clip(RoundedCornerShape(16.dp))
+                .background(SaltTheme.colors.background.copy(alpha = 1f))
                 .clickable(onClick = onOpenSalt),
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {

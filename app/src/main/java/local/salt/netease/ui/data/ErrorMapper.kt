@@ -1,9 +1,15 @@
 package local.salt.netease.ui.data
 
 import local.salt.netease.ncmapi.error.NcmException
+import local.salt.netease.metadata.LyricParseException
 import java.io.IOException
 
 object ErrorMapper {
+    fun accountLoginMessage(error: Throwable): String = when (error) {
+        is NcmException, is IOException -> message(error)
+        else -> "无法验证网易云登录状态，请重试或使用扫码登录"
+    }
+
     fun qrMessage(error: Throwable): String {
         if (error is NcmException) {
             val code = error.businessCode ?: error.httpStatus
@@ -18,6 +24,7 @@ object ErrorMapper {
     }
 
     fun message(error: Throwable): String = when (error) {
+        is LyricParseException -> "歌词格式暂不支持"
         is NcmException -> when (error.kind) {
             NcmException.Kind.NETWORK, NcmException.Kind.TIMEOUT -> "网络连接失败，请检查后重试"
             NcmException.Kind.AUTHENTICATION, NcmException.Kind.STALE_ACCOUNT -> "登录已失效，请重新登录"

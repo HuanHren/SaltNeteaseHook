@@ -24,7 +24,7 @@ class RecommendUserActionTest {
                 )
                 "/weapi/v1/radio/get" -> respond("""{"code":200,"data":[{"id":3,"name":"fm"}]}""")
                 "/weapi/radio/like" -> respond("""{"code":200}""")
-                "/weapi/v1/likelist" -> respond("""{"code":200,"ids":[1,"2"]}""")
+                "/weapi/song/like/get" -> respond("""{"code":200,"ids":[1,"2"]}""")
                 "/weapi/v1/play/record" -> respond(
                     """{"code":200,"allData":[{"playCount":4,"playTime":123456,
                     "song":{"id":3,"name":"played"}}]}""",

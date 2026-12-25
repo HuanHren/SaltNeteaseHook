@@ -40,12 +40,23 @@ public final class PlaybackRequest {
 
     public static PlaybackRequest create(List<Song> songs, int startIndex, long sessionEpoch,
                                          String deliveryKey) {
+        return create(songs, null, startIndex, sessionEpoch, deliveryKey);
+    }
+
+    /** Keeps stable UI entry identities when supplied; duplicate song ids remain position-bound. */
+    public static PlaybackRequest create(List<Song> songs, List<String> entryIds, int startIndex,
+                                         long sessionEpoch, String deliveryKey) {
         if (songs == null) {
             throw new NullPointerException("songs == null");
         }
+        if (entryIds != null && entryIds.size() != songs.size()) {
+            throw new IllegalArgumentException("entryIds size must match songs");
+        }
         List<QueueEntry> entries = new ArrayList<>(songs.size());
-        for (Song song : songs) {
-            entries.add(QueueEntry.create(song));
+        for (int index = 0; index < songs.size(); index++) {
+            Song song = songs.get(index);
+            entries.add(entryIds == null ? QueueEntry.create(song)
+                    : new QueueEntry(entryIds.get(index), song));
         }
         String queueId = UUID.randomUUID().toString();
         return new PlaybackRequest(UUID.randomUUID().toString(), queueId, 1L, sessionEpoch,

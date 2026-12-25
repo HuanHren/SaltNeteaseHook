@@ -151,8 +151,8 @@ fun LibraryScreen(
         }
         if (state.recent.isNotEmpty() && state.query.isBlank()) {
             item { SectionTitle("最近选择") }
-            items(state.recent, key = { it.entryId }) { song ->
-                SongRow(song = song, onClick = { onSong(song) }, onMore = { onMore(song, 0) })
+            itemsIndexed(state.recent, key = { _, song -> song.entryId }) { index, song ->
+                SongRow(song = song, onClick = { onSong(song) }, onMore = { onMore(song, index) })
             }
         }
         if (!state.loading && created.isEmpty() && collected.isEmpty()

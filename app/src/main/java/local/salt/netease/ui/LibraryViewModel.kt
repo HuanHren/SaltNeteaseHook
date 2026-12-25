@@ -21,7 +21,8 @@ class LibraryViewModel(
 ) : ViewModel() {
     private val mutableState = MutableStateFlow(LibraryUiState())
     val state: StateFlow<LibraryUiState> = mutableState.asStateFlow()
-    private var generation = 0L
+    private var refreshGeneration = 0L
+    private var detailGeneration = 0L
     private var requestedAccount: Long? = null
     private var initialized = false
     private val likeGenerations = mutableMapOf<Long, Long>()
@@ -47,7 +48,7 @@ class LibraryViewModel(
     }
 
     fun refresh() {
-        val request = ++generation
+        val request = ++refreshGeneration
         mutableState.value = mutableState.value.copy(loading = true, error = null)
         viewModelScope.launch {
             supervisorScope {
@@ -59,7 +60,7 @@ class LibraryViewModel(
                 val collectedResult = collected.await()
                 val likedResult = liked.await()
                 val recentResult = recent.await()
-                if (request != generation) return@supervisorScope
+                if (request != refreshGeneration) return@supervisorScope
                 val likedSongs = likedResult.getOrNull() ?: mutableState.value.likedSongs
                 mutableState.value = mutableState.value.copy(
                     created = createdResult.getOrNull() ?: mutableState.value.created,
@@ -80,11 +81,11 @@ class LibraryViewModel(
     }
 
     fun openPlaylist(id: Long) {
-        val request = ++generation
+        val request = ++detailGeneration
         mutableState.value = mutableState.value.copy(detail = null, detailLoading = true, detailError = null)
         viewModelScope.launch {
             val result = runCatching { repository.playlistDetail(id, 0, PAGE_SIZE) }
-            if (request != generation) return@launch
+            if (request != detailGeneration) return@launch
             mutableState.value = mutableState.value.copy(
                 detail = result.getOrNull(),
                 detailLoading = false,
@@ -94,6 +95,7 @@ class LibraryViewModel(
     }
 
     fun openLiked() {
+        detailGeneration++
         val songs = mutableState.value.likedSongs
         mutableState.value = mutableState.value.copy(
             detail = PlaylistDetailUi(
@@ -120,13 +122,13 @@ class LibraryViewModel(
         val detail = mutableState.value.detail ?: return
         if (detail.playlist.id == LIKED_PLAYLIST_ID || detail.loadedCount >= detail.totalCount
             || mutableState.value.detailLoading) return
-        val request = ++generation
+        val request = ++detailGeneration
         mutableState.value = mutableState.value.copy(detailLoading = true, detailError = null)
         viewModelScope.launch {
             val result = runCatching {
                 repository.playlistDetail(detail.playlist.id, detail.loadedCount, PAGE_SIZE)
             }
-            if (request != generation) return@launch
+            if (request != detailGeneration) return@launch
             val next = result.getOrNull()
             mutableState.value = mutableState.value.copy(
                 detail = if (next == null) detail else detail.copy(

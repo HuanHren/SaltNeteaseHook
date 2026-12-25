@@ -2,7 +2,7 @@ package local.salt.netease.playback;
 
 import local.salt.netease.model.Song;
 
-/** P1 eager resolver for bounded queues. P2 can replace this with lazy Provider delivery. */
+/** Resolves queue audio on the coordinator worker. */
 public interface QueueAudioResolver {
     final class Result {
         private final String uri;
@@ -46,4 +46,12 @@ public interface QueueAudioResolver {
 
     /** Called on the coordinator worker. A null result also means no authorized source. */
     Result resolve(Song song) throws Exception;
+
+    /**
+     * True only when resolution is local and cheap, such as creating a signed lazy Provider URI.
+     * Network URL lookup and cache downloads must keep the default eager boundary.
+     */
+    default boolean isLazy() {
+        return false;
+    }
 }

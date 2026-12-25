@@ -223,7 +223,7 @@ public class SaltPlayer1300Adapter implements HostAdapter {
                     controllerClass, Salt1300Contract.QUEUE_FLOW);
             Object queueValue = queueFlow == null ? null
                     : XposedHelpers.callMethod(queueFlow, "getValue");
-            String readiness = "service=" + serviceReady + " initialized=" + initialized
+            String readiness = "service=" + serviceReady + " transitionIdle=" + initialized
                     + " controller=" + (controller != null) + " queue=" + (queueValue != null);
             if (!readiness.equals(lastReadiness)) {
                 lastReadiness = readiness;
@@ -240,8 +240,8 @@ public class SaltPlayer1300Adapter implements HostAdapter {
 
         @Override
         public void requestReadiness() throws Exception {
-            XposedBridge.log("SaltNeteaseHook: requesting MusicService readiness");
-            startService(null);
+            XposedBridge.log("SaltNeteaseHook: waiting for bound MusicService/controller readiness");
+            HostServiceKeeper.request(context);
         }
 
         @Override

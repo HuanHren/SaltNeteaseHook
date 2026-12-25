@@ -78,6 +78,16 @@ public class QueueSnapshotTest {
     }
 
     @Test
+    public void suppliedEntryIdsSurviveQueuePreparation() throws Exception {
+        List<Song> songs = Arrays.asList(song(1L, true), song(1L, true));
+        PlaybackRequest request = PlaybackRequest.create(songs,
+                Arrays.asList("source:first", "source:second"), 1, 1L, "test");
+        QueueSnapshot snapshot = QueueSnapshot.prepare(request, resolved(request));
+        assertEquals("source:first", snapshot.getEntries().get(0).getEntryId());
+        assertEquals("source:second", snapshot.getStartEntryId());
+    }
+
+    @Test
     public void unresolvedCandidatesAreExcluded() throws Exception {
         PlaybackRequest request = request(1, true, true, true);
         List<QueueEntry> candidates = resolved(request);

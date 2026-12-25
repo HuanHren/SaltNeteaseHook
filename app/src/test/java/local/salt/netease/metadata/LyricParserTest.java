@@ -7,6 +7,16 @@ import org.junit.Test;
 
 public class LyricParserTest {
     @Test
+    public void yrcIgnoresCreditMetadataAndParsesThreeFieldWordTimings() throws Exception {
+        LyricDocument document = LyricParser.parseYrc(7, "e1", 1,
+                "{\"t\":0,\"c\":[{\"tx\":\"credit\"}]}\n[120,80](120,30,0)A(150,50,0)B",
+                LyricParser.YrcUnit.MILLISECONDS);
+        assertEquals(1, document.getLines().size());
+        assertEquals("AB", document.getLines().get(0).getText());
+        assertEquals(2, document.getLines().get(0).getWords().size());
+    }
+
+    @Test
     public void lrcSupportsMultipleTimestampsAndOrdering() throws Exception {
         LyricDocument document = LyricParser.parseLrc(7, "e1", 1,
                 "[00:03.00]third[00:01.00]first\n[00:02.00]second");

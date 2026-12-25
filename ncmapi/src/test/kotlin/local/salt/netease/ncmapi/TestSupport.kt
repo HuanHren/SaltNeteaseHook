@@ -32,6 +32,7 @@ internal fun mockTransport(
     sessions: AccountSession = testSession(),
     config: TransportConfig = TransportConfig(
         baseUrl = "http://localhost",
+        eapiBaseUrl = "http://localhost",
         maxRetries = 0,
         retryBaseDelayMillis = 0,
         maxRetryDelayMillis = 0,

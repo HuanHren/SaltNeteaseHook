@@ -1,6 +1,47 @@
 # 真机验证记录
 
+## 2026-12-25 歌词与歌曲封面定位（修复前）
+
+- 分支：`fix/lyrics-artwork-ui`。小米 14、椒盐 13.0.0、模块 beta.2 Debug（8）上复现；用户随后断开手机，未安装本轮修复包，也未继续执行 ADB。
+- 日推真实返回 32 首，但日推卡片与全部歌曲行均为占位图；推荐歌单封面可显示，排除 Coil 网络组件整体缺失。定位为歌曲根节点 `picUrl` 回退丢失，以及部分地址需要 HTTPS/协议相对地址归一化。
+- 以真实歌曲《如果有来生》ID `293948` 复现歌词弹层“内容不存在或已下架”。同一歌曲只读实测：`/weapi/song/lyric/new` 为业务码 404；`/weapi/song/lyric/v1` 为 200，LRC 长 1449、YRC 长 6426；普通 `/weapi/song/lyric` 也为 200。未读取或导出账号 Cookie。
+- 本地修复保留 v1 逐字歌词优先、普通歌词回退和三字段 YRC 时间；正文、翻译、罗马音分别降级，避免可选字段异常抹掉整份歌词。补齐 YRC 翻译/罗马音、切歌清空旧歌词和取消传播。
+- 新增私人漫游 EAPI 实现与独立加密测试向量，但断开手机后未做账号侧漫游 POST 验证，不能宣称真机漫游成功。
+- 宿主 13.0.0 APK 的 `com.salt.music.data.entry.Song` 32 参数构造器不含封面字段；宿主封面由 `com.salt.music.service.SongPicture` 单独读取。本轮只完成独立 SaltUI 歌曲封面数据链，未宣称宿主播放页封面或同步歌词已接通。
+- 本地回归：ncmapi 41/41；app 138/143。5 项失败仍为既有 PreviewPaparazziTest 初始化问题，与本轮业务回归无关。Debug 构建及 APK v2 签名验证通过；Release 两次因 `dl.google.com` TLS 握手中断未完成，并非源码编译错误。
+
+## 2026-12-24 无损音源播放复测
+
+- 小米 14、椒盐 13.0.0（2026122201）、模块 beta.2 Debug（8）。原签名覆盖安装，手机与本地 APK 的 SHA-256 均为 `dc1384ba2cc599a27f28e6cd8a5b666f9d9837e880c3d6a42b90c82af57b62cb`。
+- 09:02 音源解析成功，Android 在 `onGetSize` 首次读取时拒绝 CDN 明文 HTTP 请求，抛出 EIO。修复后音源授权对象将 HTTP 地址升级为 HTTPS，保留签名参数。09:09 重启椒盐后，Hi-Res FLAC 成功打开，播放器处于暂停状态。
+- 09:10 手机点歌，椒盐接收 138 项队列，回执依次为 DISPATCHED、HOST_ACCEPTED、QUEUE_CONFIRMED、PLAYING。当前曲目返回 lossless FLAC，椒盐的 MediaPlayer 进入 started，系统记录 16 位、44.1 kHz 双声道 PCM，随后收到暂停、恢复回执。
+- 此次验证了该曲目的播放和原生输出。队列长度代表提交的歌曲数，未逐首试听，未验证 BASS、特定音效或设备端逐位一致性。
+
+## 2026-12-23 历史记录
+
 日期：2026-12-23。状态：beta.2 调试中，非最终验收。
+
+## 18:49 双入口登录版
+
+- 原证书覆盖安装 `D:\jianyingpojie\SaltNeteaseHook-1.0.0-beta.2-login-debug.apk`，手机安装包 SHA-256 与本地一致，均为 `bf3975a42458c7e17c492dcd93f52b7f6f06ccf58c947058c4d87a23c1b0df04`。冷启动后扫码账号资料接口仍返回 200，原会话保留。
+- 「我的」并列显示账号登录和扫码登录。原 Cookie 导入移入「其他登录方式」。手机版由用户确认可见手机号和验证码输入框。电脑版切换已在真机看到，在独立浏览器确认网易云官网提供「登录 → 选择其他登录模式 → 网易邮箱账号登录」。
+- 网页需要用户自行登录并点击「完成登录」。未提交密码、验证码或验证网页账号切换结果。扫码登录已单独验证。
+- Debug 测试合计 163 项，158 项通过。ncmapi 35/35、app 123/128。PreviewRenderTest 6 项通过，包含官方网页切换和取消。PreviewPaparazziTest 的 libraryPhone、searchPhone、minePhone、playlistPhone 受 SaltColors 初始化阻塞，discoverPhone 缺 ViewModelStoreOwner。
+
+### 接口参考与范围
+
+- [RainMusic](https://github.com/re-ovo/RainMusic/blob/master/app/src/main/java/me/rerere/rainmusic/ui/screen/login/LoginScreen.kt) 使用手机号登录。[Mooic](https://github.com/kid-depress/Mooic/blob/main/app/src/main/java/com/rcmiku/music/ui/screen/LoginScreen.kt) 使用网易云官方移动登录页。本次采用官方网页作为账号入口，扫码沿用本项目已验证的旧版方式。
+- [Mooic 的 Kotlin 路由](https://github.com/kid-depress/Mooic/blob/main/ncmapi/src/main/java/com/rcmiku/ncmapi/api/ApiClient.kt) 对日推采用 WEAPI，对音质链接和红心操作采用 EAPI。其红心操作路径与本项目不同。
+- 核对了 [API Enhanced 4.42.0](https://www.npmjs.com/package/@neteasecloudmusicapienhanced/api/v/4.42.0) 和 [NeteaseCloudMusicApi 4.34.1](https://www.npmjs.com/package/NeteaseCloudMusicApi/v/4.34.1) 的发布包。两者的二维码生成和轮询均使用 type=3，日推、私人 FM 和红心使用 WEAPI。Enhanced 的 song_url_v1 选用 XEAPI。未替换已在真机验证的 type=1 扫码流程，未引入 Node 服务。
+- 本项目私人 FM 与私人漫游为不同能力。后者仍标记为不支持。此次未调整播放、音质或红心接口。
+
+## 18:37 扫码登录复测
+
+- 原版在用户确认时返回业务码 `8821`，未收到 `803`，会话文件没有更新。
+- 修复版保留生成二维码时下发的匿名 NMTID，恢复旧版 GET 轮询，确认后通过账号接口校验。未把拒绝码当作成功。
+- 真机 18:37:42 生成成功，18:37:46 收到 `802`，18:37:48 收到 `803` 和账号接口 `200`。18:37:49 会话文件更新，“我的”显示会员和退出入口。未测试音频播放。
+- 本轮签名 Debug APK 的 SHA-256 为 `efed858ff9d69c0781281222443ad73f7c2a60417ce2b4ccdfc3365e06bfdb44`，与真机一致。保留原数据覆盖安装。
+- 当轮 Debug 单元测试 152/160 通过。5 个 PreviewPaparazziTest 初始化失败，3 个 PreviewRenderTest 同名节点不唯一。扫码协议和界面状态测试通过。
 
 ## 1. 播放分层结果
 
@@ -14,8 +55,8 @@
 | E3 第二 A→C、上一首 B | 【仍然存在故障】（顺序未闭环） | 当前随机序列中未得到预期顺序，不能用随机结果代替正常模式通过 |
 | E4 网易云标准音质 | 【仍然存在故障】 | UI 显示提交 50 首，但宿主进程未重新注册；媒体会话仍为本地三曲，未进入在线队列 |
 | E5 无损 | 【已实现但未真机验证】 | 未执行 |
-| E6 私人 FM | 【需要人工确认】 | 当前登录失效，需用户重新登录 |
-| E7 每日推荐 | 【需要人工确认】 | 当前登录失效，需用户重新登录 |
+| E6 私人 FM | 【需要人工确认】 | 扫码登录已恢复，待复测 |
+| E7 每日推荐 | 【需要人工确认】 | 扫码登录已恢复，待复测 |
 | E8 用户歌单 | 【需要人工确认】 | 138 首喜欢歌单尚未加载；不得提前宣称连续播放 |
 | E9 原生体验 | 【已实现但未真机验证】（部分） | 暂停/恢复、后台原生 MediaPlayer 已见；封面、LRC/YRC、锁屏、通知、音效等待验收 |
 | E10 稳定性 | 【已实现但未真机验证】（部分） | Q1/Q2 快切最终为 Q2-B 有记录；进程重启、弱网、长稳和迟到回执仍需系统验证 |
@@ -58,6 +99,6 @@
 
 ## 5. 需要用户操作
 
-1. 在“我的”重新登录网易云，恢复会员/私人 FM/日推/喜欢歌单测试条件；无需提供 Cookie 给开发者。
+1. 已恢复登录。私人 FM、日推和喜欢歌单仍需单独验收。
 2. 确认当前测试音频是否实际可闻，以及是否有破音、延迟或声道异常。
 3. 后续人工确认蓝牙耳机、USB 独占、锁屏、通知栏和音效/重采样。

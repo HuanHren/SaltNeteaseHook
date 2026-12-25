@@ -74,7 +74,7 @@ class MineViewModel(
             mutableState.value = mutableState.value.copy(
                 account = result.getOrNull() ?: mutableState.value.account,
                 accountLoading = false,
-                accountError = result.exceptionOrNull()?.let(ErrorMapper::message),
+                accountError = result.exceptionOrNull()?.let(ErrorMapper::accountLoginMessage),
             )
         }
     }

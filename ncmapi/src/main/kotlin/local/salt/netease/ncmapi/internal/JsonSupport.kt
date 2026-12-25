@@ -42,12 +42,22 @@ internal fun JsonObject.objects(name: String): List<JsonObject> =
 
 internal fun JsonElement?.asObject(): JsonObject? = this as? JsonObject
 
+private fun JsonObject.artwork(vararg fields: String): String? {
+    val value = fields.firstNotNullOfOrNull { string(it)?.trim()?.takeIf(String::isNotEmpty) }
+        ?: return null
+    return when {
+        value.startsWith("http://", ignoreCase = true) -> "https://" + value.substring(7)
+        value.startsWith("//") -> "https:$value"
+        else -> value
+    }
+}
+
 internal fun artistFrom(json: JsonObject): Artist = Artist(
     id = json.long("id") ?: 0,
     name = json.string("name").orEmpty(),
     aliases = (json.array("alias") ?: json.array("alia")).orEmpty()
         .mapNotNull { (it as? JsonPrimitive)?.contentOrNull },
-    pictureUrl = json.string("picUrl") ?: json.string("img1v1Url") ?: json.string("avatarUrl"),
+    pictureUrl = json.artwork("picUrl", "img1v1Url", "avatarUrl"),
     albumSize = json.int("albumSize"),
     musicSize = json.int("musicSize"),
 )
@@ -62,7 +72,7 @@ internal fun albumFrom(json: JsonObject): Album = Album(
     id = json.long("id") ?: 0,
     name = json.string("name").orEmpty(),
     artists = artistsFrom(json),
-    pictureUrl = json.string("picUrl") ?: json.string("blurPicUrl") ?: json.string("coverImgUrl"),
+    pictureUrl = json.artwork("picUrl", "blurPicUrl", "coverImgUrl"),
     size = json.int("size"),
     publishTimeEpochMs = json.long("publishTime"),
 )
@@ -87,12 +97,29 @@ internal fun songFrom(
     val privilege = privileges[id]
         ?: json.obj("privilege")?.let(::privilegeFrom)
         ?: json.obj("privileges")?.let(::privilegeFrom)
-    val album = json.obj("al") ?: json.obj("album")
+    // Some recommendation/search responses put picUrl on the song and use a string album.
+    // Keep that cover as a fallback instead of requiring a nested al/album object.
+    val rootPicture = json.artwork("picUrl", "blurPicUrl", "coverImgUrl")
+    val albumJson = json.obj("al") ?: json.obj("album")
+    val parsedAlbum = albumJson?.let(::albumFrom)
+    val albumName = parsedAlbum?.name?.takeIf { it.isNotBlank() }
+        ?: json.string("album").orEmpty()
+    val album = when {
+        parsedAlbum != null && parsedAlbum.pictureUrl == null && rootPicture != null ->
+            parsedAlbum.copy(pictureUrl = rootPicture)
+        parsedAlbum != null -> parsedAlbum
+        albumName.isNotBlank() || rootPicture != null -> Album(
+            id = 0,
+            name = albumName,
+            pictureUrl = rootPicture,
+        )
+        else -> null
+    }
     return Song(
         id = id,
         name = json.string("name").orEmpty(),
         artists = artistsFrom(json),
-        album = album?.let(::albumFrom),
+        album = album,
         durationMs = json.long("dt") ?: json.long("duration") ?: 0,
         fee = json.int("fee") ?: privilege?.fee,
         playable = privilege?.st?.let { it >= 0 } ?: true,
@@ -104,7 +131,7 @@ internal fun songFrom(
 internal fun playlistFrom(json: JsonObject): PlaylistBrief = PlaylistBrief(
     id = json.long("id") ?: 0,
     name = json.string("name").orEmpty(),
-    coverUrl = json.string("coverImgUrl") ?: json.string("picUrl"),
+    coverUrl = json.artwork("coverImgUrl", "picUrl"),
     trackCount = json.int("trackCount") ?: json.int("count") ?: 0,
     playCount = json.long("playCount") ?: json.long("playcount") ?: 0,
     creatorId = json.obj("creator")?.long("userId") ?: json.long("userId"),
@@ -119,7 +146,7 @@ internal fun profileFrom(json: JsonObject, account: JsonObject? = null): UserPro
     return UserProfile(
         accountId = id,
         nickname = json.string("nickname") ?: account?.string("userName").orEmpty(),
-        avatarUrl = json.string("avatarUrl"),
+        avatarUrl = json.artwork("avatarUrl"),
         signature = json.string("signature"),
         gender = json.int("gender"),
         follows = json.int("follows"),

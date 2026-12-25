@@ -19,6 +19,18 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 public class AudioModelAndResolverTest {
     @Test
+    public void cleartextCdnGrantUsesHttpsBeforeFirstRangeRead() {
+        AudioSourceInfo info = AudioSourceInfo.of(AudioSourceInfo.Level.LOSSLESS,
+                "hires", "flac", 0, 120, 1L);
+        AudioGrant grant = new AudioGrant("account", 42L, info,
+                "http://m803.music.126.net/a%2Fb/song.flac?key=a+b%3D&v=1", null, 0L);
+
+        HttpTransport.Request first = HttpTransport.Request.range(grant, 0, 262143);
+        assertEquals("https://m803.music.126.net/a%2Fb/song.flac?key=a+b%3D&v=1", first.getUrl());
+        assertEquals("bytes=0-262143", first.rangeHeader());
+    }
+
+    @Test
     public void unknownFormatIsNotReportedAsMp3() {
         AudioSourceInfo info = AudioSourceInfo.of(AudioSourceInfo.Level.EXHIGH,
                 "unknown", "unknown", 0, 0, 1L);

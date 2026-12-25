@@ -34,6 +34,53 @@ import kotlin.test.assertFailsWith
 
 class ApiMappingTest {
     @Test
+    fun dailyAndFmCoversCanLoadWithoutCleartextTraffic() = runTest {
+        val api = RecommendApi(mockTransport(MockEngine { request ->
+            when (request.url.encodedPath) {
+                "/weapi/v3/discovery/recommend/songs" -> respond(
+                    """{"code":200,"data":{"dailySongs":[
+                    {"id":1,"al":{"picUrl":"http://p1.music.126.net/a%2Fb.jpg?param=120y120"}},
+                    {"id":3,"name":"root","picUrl":"//p3.music.126.net/root.jpg","album":"Root album"},
+                    {"id":4,"picUrl":"https://p4.music.126.net/fallback.jpg","al":{"name":"Nested"}}
+                    ]}}""",
+                )
+                "/weapi/v1/radio/get" -> respond(
+                    """{"code":200,"data":[{"id":2,"album":{"picUrl":"","blurPicUrl":"//p2.music.126.net/fm.jpg"}}]}""",
+                )
+                else -> error("unexpected route")
+            }
+        }))
+        val daily = api.dailySongs()
+        assertEquals("https://p1.music.126.net/a%2Fb.jpg?param=120y120",
+            daily[0].album?.pictureUrl)
+        assertEquals("https://p3.music.126.net/root.jpg", daily[1].album?.pictureUrl)
+        assertEquals("Root album", daily[1].album?.name)
+        assertEquals("https://p4.music.126.net/fallback.jpg", daily[2].album?.pictureUrl)
+        assertEquals("Nested", daily[2].album?.name)
+        assertEquals("https://p2.music.126.net/fm.jpg", api.personalFm().single().album?.pictureUrl)
+    }
+
+    @Test
+    fun enhancedLyricsFallBackToLrcOnlyWhenUnavailable() = runTest {
+        val paths = mutableListOf<String>()
+        val api = LyricApi(mockTransport(MockEngine { request ->
+            paths += request.url.encodedPath
+            if (paths.size == 1) respond("""{"code":404}""")
+            else respond("""{"code":200,"lrc":{"lyric":"[00:01]ok"}}""")
+        }))
+        assertEquals("[00:01]ok", api.getEnhanced(7).original)
+        assertEquals(listOf("/weapi/song/lyric/v1", "/weapi/song/lyric"), paths)
+    }
+
+    @Test
+    fun enhancedLyricsDoNotRetryPermissionFailures() = runTest {
+        var calls = 0
+        val api = LyricApi(mockTransport(MockEngine { calls++; respond("""{"code":403}""") }))
+        assertFailsWith<NcmException> { api.getEnhanced(7) }
+        assertEquals(1, calls)
+    }
+
+    @Test
     fun allFourSearchTypesSuggestionsAndHotAreMapped() = runTest {
         val transport = mockTransport(MockEngine { request ->
             when (request.url.encodedPath) {
@@ -50,7 +97,7 @@ class ApiMappingTest {
                 "/weapi/search/suggest/keyword" -> respond(
                     """{"code":200,"result":{"allMatch":[{"keyword":"suggest","type":1000}]}}""",
                 )
-                "/weapi/search/hot/detail" -> respond(
+                "/weapi/hotsearchlist/get" -> respond(
                     """{"code":200,"data":[{"searchWord":"hot","score":123,"content":"c"}]}""",
                 )
                 else -> error("unexpected ${request.url.encodedPath}")
@@ -223,10 +270,8 @@ class ApiMappingTest {
     }
 
     @Test
-    fun unreliableCapabilitiesAreExplicitlyUnsupported() = runTest {
+    fun playbackReportingUnsupportedIsExplicit() = runTest {
         val transport = mockTransport(MockEngine { error("network must not be called") })
-        val roamError = assertFailsWith<NcmException> { RecommendApi(transport).privateRoaming() }
-        assertEquals(NcmException.Kind.UNSUPPORTED, roamError.kind)
         val reportError = assertFailsWith<NcmException> {
             UserActionApi(transport, UnsupportedPlaybackReportGateway).reportPlayback(
                 local.salt.netease.ncmapi.api.PlaybackReport(1, 1000, 1234),

@@ -26,6 +26,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -69,6 +70,17 @@ fun MineScreen(
     onDark: (Boolean?) -> Unit,
     onOpenSalt: () -> Unit,
 ) {
+    var webLogin by remember { mutableStateOf(false) }
+    var manualLogin by remember { mutableStateOf(false) }
+    if (webLogin) {
+        AccountLoginDialog(
+            onDismiss = { webLogin = false },
+            onConfirm = { session ->
+                webLogin = false
+                onCookieLogin(session)
+            },
+        )
+    }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 144.dp),
@@ -93,7 +105,8 @@ fun MineScreen(
                                 fontSize = 13.sp,
                             )
                         }
-                        Button(onClick = onLogout, text = "退出", appearance = ButtonAppearance.Subtle)
+                        Button(onClick = onLogout, text = "退出", enabled = !state.accountLoading,
+                            appearance = ButtonAppearance.Subtle)
                     } else {
                         Column(modifier = Modifier.weight(1f)) {
                             Text(text = "连接你的网易云音乐", fontSize = 20.sp, fontWeight = FontWeight.Bold)
@@ -113,9 +126,38 @@ fun MineScreen(
         }
         item {
             RoundedColumn {
-                Item(onClick = onStartQr, text = "扫码登录", sub = "使用网易云音乐 App 确认", arrowType = ItemArrowType.Arrow)
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        text = "账号登录",
+                        enabled = !state.accountLoading,
+                        onClick = {
+                            onStopQr()
+                            manualLogin = false
+                            webLogin = true
+                        },
+                        appearance = ButtonAppearance.Subtle,
+                    )
+                    Button(
+                        modifier = Modifier.weight(1f),
+                        text = "扫码登录",
+                        enabled = !state.accountLoading && !state.qrLogin.waiting,
+                        onClick = { manualLogin = false; onStartQr() },
+                    )
+                }
+                if (state.accountLoading) LoadingBlock("正在验证网易云账号…")
                 QrLoginSection(state.qrLogin, onStartQr, onStopQr)
-                CookieLoginSection(onCookieLogin, state.accountLoading)
+                if (!state.qrLogin.waiting && !state.accountLoading) {
+                    Item(
+                        onClick = { manualLogin = !manualLogin },
+                        text = if (manualLogin) "收起 Cookie 登录" else "其他登录方式",
+                        arrowType = ItemArrowType.Arrow,
+                    )
+                    if (manualLogin) CookieLoginSection(onCookieLogin, false)
+                }
             }
         }
         item {

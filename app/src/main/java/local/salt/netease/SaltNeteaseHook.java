@@ -12,6 +12,7 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 import local.salt.netease.host.HostObservationRegistry;
+import local.salt.netease.host.HostServiceKeeper;
 import local.salt.netease.host.Salt1300Contract;
 import local.salt.netease.host.SaltPlayer1300Adapter;
 import local.salt.netease.diagnostics.PlaybackDiagnostics;
@@ -99,6 +100,7 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
             installObserverHooks(classLoader);
             initialized = true;
             HostUi.attach(activity);
+            HostServiceKeeper.connect(activity);
             HostBridgeConnector.connect(activity);
             runRequestedLocalProbe(activity);
         } catch (PackageManager.NameNotFoundException error) {
@@ -156,6 +158,15 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                     }
                 }));
         HostObservationRegistry.setPlaybackObservation(playback || mediaSession);
+        installHook("service creation", () -> XposedHelpers.findAndHookMethod(
+                TARGET_PACKAGE + ".service.MusicService", classLoader, "onCreate",
+                new XC_MethodHook() {
+                    @Override
+                    protected void afterHookedMethod(MethodHookParam param) {
+                        HostObservationRegistry.setServiceReady(true);
+                        SaltPlayer1300Adapter.onHostServiceStarted();
+                    }
+                }));
         boolean service = installHook("service readiness", () -> XposedHelpers.findAndHookMethod(
                 TARGET_PACKAGE + ".service.MusicService", classLoader, "onStartCommand",
                 Intent.class, int.class, int.class, new XC_MethodHook() {

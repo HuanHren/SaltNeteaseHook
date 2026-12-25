@@ -106,6 +106,13 @@ public data class Lyric(
     val yrcVersion: Int? = null,
 )
 
+public enum class RoamingMode(public val wireValue: String) {
+    DEFAULT("DEFAULT"),
+    FAMILIAR("FAMILIAR"),
+    EXPLORE("EXPLORE"),
+    SCENE_RCMD("SCENE_RCMD"),
+}
+
 public data class PlayRecord(
     val song: Song,
     val playCount: Int,

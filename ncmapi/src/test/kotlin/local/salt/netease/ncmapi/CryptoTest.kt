@@ -1,7 +1,10 @@
 package local.salt.netease.ncmapi
 
 import local.salt.netease.ncmapi.crypto.WeapiCodec
+import local.salt.netease.ncmapi.crypto.EapiCodec
 import local.salt.netease.ncmapi.internal.Base64
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -30,6 +33,21 @@ class CryptoTest {
             assertTrue(Base64.encode(bytes).length % 4 == 0)
             org.junit.Assert.assertArrayEquals(bytes, Base64.decode(Base64.encode(bytes)))
         }
+    }
+
+    @Test
+    fun eapiMatchesIndependentMd5AndAesVector() {
+        val params = EapiCodec.encrypt("/api/v1/radio/get", buildJsonObject {
+            put("mode", "DEFAULT")
+            put("limit", "3")
+        })
+        assertEquals(
+            "8E4B12D503AA553F82561F2B99C20064976504990CF6692AF9464AAC7F27147D0317" +
+                "FAFA69CDC56FD9A646D8A6FEFD47BF36C02F2CC0224165B8A547275706D8B420C0080ACB" +
+                "BBDCA3D7C240D37B42D94C0A12D3D0865D08241FEEE5CC92DD3EA2DD0BB4223D89C62322" +
+                "8CEB5277ED54",
+            params,
+        )
     }
 
     private fun decrypt(encoded: String, key: String): String {

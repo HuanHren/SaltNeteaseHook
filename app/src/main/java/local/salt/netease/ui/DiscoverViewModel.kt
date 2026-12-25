@@ -23,6 +23,7 @@ class DiscoverViewModel(
     private var requestedAccount: Long? = null
     private var initialized = false
     private var roamGeneration = 0L
+    private var personalFmGeneration = 0L
 
     init {
         viewModelScope.launch {
@@ -95,7 +96,7 @@ class DiscoverViewModel(
             if (request != roamGeneration) return@launch
             mutableState.value = mutableState.value.copy(
                 roam = result.getOrNull() ?: RoamResult(
-                    supported = false,
+                    supported = true,
                     message = ErrorMapper.message(result.exceptionOrNull()!!),
                 ),
                 roamLoading = false,
@@ -105,11 +106,11 @@ class DiscoverViewModel(
 
     fun loadPersonalFm() {
         if (mutableState.value.personalFmLoading) return
-        val request = ++roamGeneration
+        val request = ++personalFmGeneration
         mutableState.value = mutableState.value.copy(personalFmLoading = true, personalFmError = null)
         viewModelScope.launch {
             val result = runCatching { repository.personalFm() }
-            if (request != roamGeneration) return@launch
+            if (request != personalFmGeneration) return@launch
             mutableState.value = mutableState.value.copy(
                 personalFmSongs = result.getOrNull() ?: mutableState.value.personalFmSongs,
                 personalFmLoading = false,

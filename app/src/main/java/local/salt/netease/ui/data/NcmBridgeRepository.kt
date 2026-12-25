@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -65,7 +66,10 @@ class NcmBridgeRepository private constructor(
 
     override suspend fun personalRoam(cursor: String?): RoamResult = try {
         RoamResult(supported = true, songs = client.recommend.privateRoaming().toUi("roam:${cursor.orEmpty()}"))
-    } catch (error: Exception) {
+    } catch (cancel: CancellationException) {
+        throw cancel
+    } catch (error: NcmException) {
+        if (error.kind != NcmException.Kind.UNSUPPORTED) throw error
         RoamResult(supported = false, message = ErrorMapper.message(error))
     }
 
@@ -250,40 +254,9 @@ class NcmBridgeRepository private constructor(
     }
 
     override suspend fun lyricPreview(song: SongUi): local.salt.netease.ui.model.LyricPreviewUi = try {
-        val lyric = client.lyric.getEnhanced(song.songId)
-        val originalDocument = local.salt.netease.metadata.LyricParser.parseLrc(
-            song.songId, song.entryId, 0L, lyric.original)
-        val translatedDocument = local.salt.netease.metadata.LyricParser.parseLrc(
-            song.songId, song.entryId, 0L, lyric.translated)
-        val romanizedDocument = local.salt.netease.metadata.LyricParser.parseLrc(
-            song.songId, song.entryId, 0L, lyric.romanized)
-        val mainDocument = if (lyric.yrc.isNullOrBlank()) {
-            originalDocument
-        } else {
-            runCatching {
-                local.salt.netease.metadata.LyricParser.parseYrc(
-                    song.songId, song.entryId, 0L, lyric.yrc,
-                    local.salt.netease.metadata.LyricParser.YrcUnit.MILLISECONDS,
-                )
-            }.getOrElse { originalDocument }
-        }
-        val merged = local.salt.netease.metadata.LyricParser.mergeTranslation(
-            mainDocument, translatedDocument, romanizedDocument,
-        )
-        local.salt.netease.ui.model.LyricPreviewUi(
-            original = lyric.original,
-            yrc = lyric.yrc,
-            translated = lyric.translated,
-            romanized = lyric.romanized,
-            lines = merged.lines.map {
-                local.salt.netease.ui.model.TimedLyricLineUi(
-                    startMs = it.startMs,
-                    text = it.text,
-                    translated = it.translation,
-                    romanized = it.romanized,
-                )
-            },
-        )
+        toLyricPreviewUi(song, client.lyric.getEnhanced(song.songId))
+    } catch (cancel: CancellationException) {
+        throw cancel
     } catch (error: Exception) {
         local.salt.netease.ui.model.LyricPreviewUi(error = ErrorMapper.message(error))
     }
@@ -417,6 +390,70 @@ private fun Song.toUi() = SongUi(
 private fun List<Song>.toUi(source: String) = mapIndexed { index, song ->
     song.toUi().copy(entryId = "$source:${song.id}:$index")
 }
+
+internal fun toLyricPreviewUi(
+    song: SongUi,
+    lyric: local.salt.netease.ncmapi.model.Lyric,
+): local.salt.netease.ui.model.LyricPreviewUi {
+    val originalDocument = parseLrcOrEmpty(song, lyric.original)
+    val rawYrc = lyric.yrc
+    val yrcDocument = if (rawYrc.isNullOrBlank()) null else parseYrcOrNull(song, rawYrc)
+    val usesYrc = yrcDocument != null && yrcDocument.lines.isNotEmpty()
+    val mainDocument = if (usesYrc) requireNotNull(yrcDocument) else originalDocument
+    val translatedRaw = if (usesYrc && !lyric.yrcTranslated.isNullOrBlank()) {
+        lyric.yrcTranslated
+    } else {
+        lyric.translated
+    }
+    val romanizedRaw = if (usesYrc && !lyric.yrcRomanized.isNullOrBlank()) {
+        lyric.yrcRomanized
+    } else {
+        lyric.romanized
+    }
+    val translatedDocument = parseSupplemental(song, translatedRaw, usesYrc)
+    val romanizedDocument = parseSupplemental(song, romanizedRaw, usesYrc)
+    val merged = local.salt.netease.metadata.LyricParser.mergeTranslation(
+        mainDocument, translatedDocument, romanizedDocument,
+    )
+    return local.salt.netease.ui.model.LyricPreviewUi(
+        original = lyric.original,
+        yrc = lyric.yrc,
+        translated = translatedRaw,
+        romanized = romanizedRaw,
+        yrcTranslated = lyric.yrcTranslated,
+        yrcRomanized = lyric.yrcRomanized,
+        lines = merged.lines.map {
+            local.salt.netease.ui.model.TimedLyricLineUi(
+                startMs = it.startMs,
+                text = it.text,
+                translated = it.translation,
+                romanized = it.romanized,
+            )
+        },
+    )
+}
+
+private fun parseLrcOrEmpty(song: SongUi, raw: String?) = try {
+    local.salt.netease.metadata.LyricParser.parseLrc(song.songId, song.entryId, 0L, raw)
+} catch (_: local.salt.netease.metadata.LyricParseException) {
+    local.salt.netease.metadata.LyricDocument.empty(
+        song.songId, song.entryId, 0L, raw, raw.isNullOrBlank(),
+    )
+}
+
+private fun parseYrcOrNull(song: SongUi, raw: String) = try {
+    local.salt.netease.metadata.LyricParser.parseYrc(
+        song.songId, song.entryId, 0L, raw,
+        local.salt.netease.metadata.LyricParser.YrcUnit.MILLISECONDS,
+    )
+} catch (_: local.salt.netease.metadata.LyricParseException) {
+    null
+}
+
+private fun parseSupplemental(song: SongUi, raw: String?, preferYrc: Boolean) =
+    (if (preferYrc && !raw.isNullOrBlank()) parseYrcOrNull(song, raw) else null)
+        ?.takeIf { it.lines.isNotEmpty() }
+        ?: parseLrcOrEmpty(song, raw)
 
 private fun PlaylistBrief.toUi() = PlaylistUi(
     id = id,

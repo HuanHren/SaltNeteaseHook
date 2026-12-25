@@ -34,8 +34,8 @@ class PreviewRenderTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("音乐库").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("音乐库").assertIsDisplayed()
-        composeRule.onNodeWithText("我喜欢的音乐").assertIsDisplayed()
+        composeRule.onAllNodesWithText("音乐库").onFirst().assertIsDisplayed()
+        composeRule.onAllNodesWithText("我喜欢的音乐").onFirst().assertIsDisplayed()
     }
 
     @Test
@@ -56,7 +56,21 @@ class PreviewRenderTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("搜索").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("搜索").assertIsDisplayed()
+        composeRule.onAllNodesWithText("搜索").onFirst().assertIsDisplayed()
+        composeRule.onNodeWithText("热搜").assertIsDisplayed()
+    }
+
+    @Test
+    fun officialLoginCanSwitchToDesktopAndCancelWithoutLosingAccount() {
+        composeRule.setContent { BridgeApp(PreviewBridgeRepository(), darkTheme = false) }
+        composeRule.onNodeWithText("我的").performClick()
+        composeRule.onNodeWithText("账号登录").performClick()
+        composeRule.onNodeWithText("电脑版").performClick()
+        composeRule.onNodeWithText("手机版").assertIsDisplayed()
+        composeRule.onNodeWithText("网易邮箱", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithText("取消").performClick()
+        composeRule.onNodeWithText("预览用户").assertIsDisplayed()
+        composeRule.onNodeWithText("扫码登录").assertIsDisplayed()
     }
 
     @Test
@@ -65,7 +79,9 @@ class PreviewRenderTest {
         composeRule.waitForIdle()
         composeRule.onNodeWithText("我的").performClick()
         composeRule.waitForIdle()
-        composeRule.onNodeWithText("我的").assertIsDisplayed()
+        composeRule.onAllNodesWithText("我的").onFirst().assertIsDisplayed()
         composeRule.onNodeWithText("预览用户").assertIsDisplayed()
+        composeRule.onNodeWithText("账号登录").assertIsDisplayed()
+        composeRule.onNodeWithText("扫码登录").assertIsDisplayed()
     }
 }

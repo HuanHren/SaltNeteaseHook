@@ -79,6 +79,7 @@ public final class QueueCoordinator {
             String fingerprint = request.fingerprint();
             if (activeRequest != null && fingerprint.equals(activeFingerprint)
                     && state != PlaybackState.FAILED && state != PlaybackState.CANCELLED
+                    && state != PlaybackState.TIMEOUT
                     && state != PlaybackState.COMPLETED && state != PlaybackState.IDLE) {
                 return activeRequest.getRequestId();
             }
@@ -161,6 +162,7 @@ public final class QueueCoordinator {
             return activeRequest != null && request.fingerprint().equals(activeFingerprint)
                     && request.getSessionEpoch() == sessionEpochProvider.get()
                     && state != PlaybackState.FAILED && state != PlaybackState.CANCELLED
+                    && state != PlaybackState.TIMEOUT
                     && state != PlaybackState.COMPLETED && state != PlaybackState.IDLE;
         }
     }
@@ -203,7 +205,7 @@ public final class QueueCoordinator {
                 unresolved++;
             }
         }
-        if (unresolved > MAX_EAGER_UNRESOLVED_ENTRIES) {
+        if (unresolved > MAX_EAGER_UNRESOLVED_ENTRIES && !resolver.isLazy()) {
             fail(request, requestGeneration,
                     "大队列需要按需音源交付，未预取 " + unresolved + " 首歌曲");
             return;

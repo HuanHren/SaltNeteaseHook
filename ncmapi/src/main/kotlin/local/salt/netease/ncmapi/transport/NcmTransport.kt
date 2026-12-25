@@ -29,6 +29,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonObject
 import local.salt.netease.ncmapi.crypto.WeapiCodec
+import local.salt.netease.ncmapi.crypto.EapiCodec
 import local.salt.netease.ncmapi.error.NcmException
 import local.salt.netease.ncmapi.internal.NcmJson
 import local.salt.netease.ncmapi.internal.int
@@ -43,6 +44,7 @@ import kotlin.math.min
 
 public data class TransportConfig(
     val baseUrl: String = "https://music.163.com",
+    val eapiBaseUrl: String = "https://interfacepc.music.163.com",
     val connectTimeoutMillis: Long = 10_000,
     val requestTimeoutMillis: Long = 20_000,
     val socketTimeoutMillis: Long = 20_000,
@@ -56,6 +58,8 @@ public data class TransportConfig(
         require(retryBaseDelayMillis >= 0 && maxRetryDelayMillis >= retryBaseDelayMillis)
         require(baseUrl.startsWith("https://") || baseUrl.startsWith("http://127.0.0.1") ||
             baseUrl.startsWith("http://localhost"))
+        require(eapiBaseUrl.startsWith("https://") || eapiBaseUrl.startsWith("http://127.0.0.1") ||
+            eapiBaseUrl.startsWith("http://localhost"))
     }
 }
 
@@ -71,6 +75,7 @@ public interface NcmLogger {
 
 internal enum class SessionMode { NONE, OPTIONAL, REQUIRED }
 internal enum class ResponseCookieMode { ABSORB, DISCARD }
+internal enum class RequestCrypto { WEAPI, EAPI }
 
 internal data class NcmRequest(
     val path: String,
@@ -81,6 +86,8 @@ internal data class NcmRequest(
     val getParameters: Map<String, String>? = null,
     val anonymousId: String? = null,
     val csrfInQuery: Boolean = false,
+    val crypto: RequestCrypto = RequestCrypto.WEAPI,
+    val maxRetries: Int? = null,
 )
 
 internal data class NcmResponse(
@@ -104,6 +111,8 @@ internal class NcmTransport(
     ) : this(createClient(config), config, sessions, logger, closeClient = true)
 
     suspend fun request(request: NcmRequest): NcmResponse {
+        val maxRetries = request.maxRetries ?: config.maxRetries
+        require(maxRetries in 0..3)
         val token = when (request.sessionMode) {
             SessionMode.NONE -> null
             SessionMode.OPTIONAL -> sessions.token(requireLogin = false)
@@ -137,19 +146,19 @@ internal class NcmTransport(
             } catch (cancel: CancellationException) {
                 throw cancel
             } catch (error: NcmException) {
-                if (attempt < config.maxRetries && error.kind in RETRYABLE_KINDS) {
+                if (attempt < maxRetries && error.kind in RETRYABLE_KINDS) {
                     retry(request, attempt++, error.kind.name)
                 } else throw error
             } catch (error: HttpRequestTimeoutException) {
-                if (attempt < config.maxRetries) {
+                if (attempt < maxRetries) {
                     retry(request, attempt++, "TIMEOUT")
                 } else throw NcmException(NcmException.Kind.TIMEOUT, "The request timed out", cause = error)
             } catch (error: SocketTimeoutException) {
-                if (attempt < config.maxRetries) {
+                if (attempt < maxRetries) {
                     retry(request, attempt++, "TIMEOUT")
                 } else throw NcmException(NcmException.Kind.TIMEOUT, "The request timed out", cause = error)
             } catch (error: IOException) {
-                if (attempt < config.maxRetries) {
+                if (attempt < maxRetries) {
                     retry(request, attempt++, "NETWORK")
                 } else throw NcmException(NcmException.Kind.NETWORK, "The network request failed", cause = error)
             }
@@ -185,6 +194,7 @@ internal class NcmTransport(
     }
 
     private suspend fun executeOnce(request: NcmRequest, token: SessionToken?): HttpResponse {
+        if (request.crypto == RequestCrypto.EAPI) return executeEapiOnce(request, token)
         val base = config.baseUrl.trimEnd('/')
         val url = base + request.path
         // Keep query values out of request.path, which is used by diagnostics and retries.
@@ -221,6 +231,36 @@ internal class NcmTransport(
             setBody(FormDataContent(Parameters.build {
                 append("params", form.params)
                 append("encSecKey", form.encSecKey)
+            }))
+        }
+    }
+
+    private suspend fun executeEapiOnce(request: NcmRequest, token: SessionToken?): HttpResponse {
+        require(request.getParameters == null && request.path.startsWith("/api/"))
+        val headerValues = linkedMapOf<String, String>()
+        headerValues["os"] = token?.cookies?.get("os") ?: "android"
+        headerValues["appver"] = token?.cookies?.get("appver") ?: "9.5.61.260802021928"
+        headerValues["osver"] = token?.cookies?.get("osver") ?: "14"
+        headerValues["channel"] = token?.cookies?.get("channel") ?: "xiaomi"
+        headerValues["__csrf"] = token?.csrf.orEmpty()
+        headerValues["requestId"] = "${System.currentTimeMillis()}_" +
+            "%04d".format(java.util.concurrent.ThreadLocalRandom.current().nextInt(10_000))
+        token?.cookies?.get("MUSIC_U")?.takeIf { it.isNotBlank() }?.let {
+            headerValues["MUSIC_U"] = it
+        }
+        token?.cookies?.get("NMTID")?.takeIf { it.isNotBlank() }?.let {
+            headerValues["NMTID"] = it
+        }
+        val payload = JsonObject(request.data.mapValues { (_, value) -> value.toJsonElement() } +
+            ("header" to JsonObject(headerValues.mapValues { (_, value) -> JsonPrimitive(value) })))
+        val url = config.eapiBaseUrl.trimEnd('/') + "/eapi" + request.path.removePrefix("/api")
+        return client.post(url) {
+            header(HttpHeaders.UserAgent, EAPI_USER_AGENT)
+            header(HttpHeaders.Accept, "application/json")
+            header(HttpHeaders.Cookie, Cookies.header(headerValues))
+            contentType(ContentType.Application.FormUrlEncoded)
+            setBody(FormDataContent(Parameters.build {
+                append("params", EapiCodec.encrypt(request.path, payload))
             }))
         }
     }
@@ -285,6 +325,8 @@ internal class NcmTransport(
     private companion object {
         const val USER_AGENT = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) " +
             "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+        const val EAPI_USER_AGENT = "NeteaseMusic/9.5.61.260802021928(9005061); " +
+            "Dalvik/2.1.0 (Linux; U; Android 14)"
         val RETRYABLE_KINDS = setOf(NcmException.Kind.RATE_LIMITED, NcmException.Kind.SERVER)
     }
 }

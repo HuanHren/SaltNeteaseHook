@@ -60,6 +60,7 @@ public final class HostRecoveryController {
     private long sequence;
     private PlaybackState lastPlaybackState;
     private String lastPlaybackEntryId;
+    private long lastPlaybackPositionMs = -1L;
     private boolean outputConfirmed;
     private boolean closed;
     private long requestStartedNs;
@@ -104,6 +105,7 @@ public final class HostRecoveryController {
         sequence = 0L;
         lastPlaybackState = null;
         lastPlaybackEntryId = null;
+        lastPlaybackPositionMs = -1L;
         outputConfirmed = false;
         requestStartedNs = System.nanoTime();
         capabilitiesMarked = false;
@@ -367,11 +369,13 @@ public final class HostRecoveryController {
     }
 
     private void emitPlaybackOnce(PlaybackState state, String entryId, long positionMs) {
-        if (state == lastPlaybackState && entryId.equals(lastPlaybackEntryId)) {
+        if (state == lastPlaybackState && entryId.equals(lastPlaybackEntryId)
+                && positionMs == lastPlaybackPositionMs) {
             return;
         }
         lastPlaybackState = state;
         lastPlaybackEntryId = entryId;
+        lastPlaybackPositionMs = positionMs;
         emit(state, entryId, positionMs);
     }
 

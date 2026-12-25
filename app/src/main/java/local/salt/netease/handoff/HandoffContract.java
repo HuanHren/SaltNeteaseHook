@@ -8,6 +8,7 @@ public final class HandoffContract {
     public static final int CAP_START_INDEX = 1 << 1;
     public static final int CAP_QUEUE_OBSERVER = 1 << 2;
     public static final int CAP_PLAYBACK_OBSERVER = 1 << 3;
+    public static final String HOST_NOT_CONNECTED = "Host adapter is not connected";
 
     private HandoffContract() {
     }

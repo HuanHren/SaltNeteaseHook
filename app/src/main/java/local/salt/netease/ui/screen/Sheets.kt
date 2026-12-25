@@ -161,6 +161,8 @@ fun SongInfoSheet(song: SongUi?, onDismiss: () -> Unit) {
 @Composable
 fun LyricPreviewSheet(song: SongUi?, repository: BridgeRepository, onDismiss: () -> Unit) {
     val lyric by produceState<LyricPreviewUi?>(initialValue = null, song) {
+        // produceState keeps its previous value across key changes; clear stale lyrics now.
+        value = null
         value = song?.let { repository.lyricPreview(it) }
     }
     Sheet(
@@ -169,14 +171,14 @@ fun LyricPreviewSheet(song: SongUi?, repository: BridgeRepository, onDismiss: ()
         title = "歌词预览",
         properties = SheetProperties(detents = listOf(SheetDetent.Medium, SheetDetent.Large)),
     ) {
-        SelectionContainer {
+        SelectionContainer(modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp)) {
             Column {
                 val current = lyric
                 when {
                     current == null -> com.moriafly.salt.ui.Text("正在读取歌词…")
                     current.error != null -> com.moriafly.salt.ui.Text(current.error)
                     current.lines.isNotEmpty() -> LazyColumn {
-                        items(current.lines, key = { "${it.startMs}:${it.text}" }) { line ->
+                        items(current.lines) { line ->
                             Column(modifier = Modifier.padding(vertical = 8.dp)) {
                                 Text(
                                     text = "${formatDuration(line.startMs)}  ${line.text}",
@@ -195,10 +197,12 @@ fun LyricPreviewSheet(song: SongUi?, repository: BridgeRepository, onDismiss: ()
                     !current.original.isNullOrBlank() -> Text(current.original)
                     else -> com.moriafly.salt.ui.Text("暂无歌词")
                 }
-                if (!current?.translated.isNullOrBlank()) {
+                if (current?.lines?.any { it.translated.isNotBlank() } != true
+                    && !current?.translated.isNullOrBlank()) {
                     com.moriafly.salt.ui.Text("翻译\n${current?.translated}")
                 }
-                if (!current?.romanized.isNullOrBlank()) {
+                if (current?.lines?.any { it.romanized.isNotBlank() } != true
+                    && !current?.romanized.isNullOrBlank()) {
                     com.moriafly.salt.ui.Text("罗马音\n${current?.romanized}")
                 }
             }

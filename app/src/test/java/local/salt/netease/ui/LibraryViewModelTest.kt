@@ -6,10 +6,14 @@ import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import local.salt.netease.ui.data.FakeBridgeRepository
 import local.salt.netease.ui.model.SongUi
+import local.salt.netease.ui.model.PlaylistDetailUi
+import local.salt.netease.ui.model.PlaylistUi
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Test
@@ -78,5 +82,29 @@ class LibraryViewModelTest {
         advanceUntilIdle()
         assertEquals(0, viewModel.state.value.likedSongs.size)
         assertEquals(0, viewModel.state.value.likedIds.size)
+    }
+
+    @Test
+    fun slowPlaylistCannotOverwriteLikedDetail() = runTest {
+        val repository = FakeBridgeRepository()
+        val viewModel = LibraryViewModel(repository)
+        advanceUntilIdle()
+        val slow = CompletableDeferred<PlaylistDetailUi>()
+        repository.detailImpl = { _, _, _ -> slow.await() }
+
+        viewModel.openPlaylist(1)
+        runCurrent()
+        viewModel.openLiked()
+        assertEquals(LibraryViewModel.LIKED_PLAYLIST_ID,
+            viewModel.state.value.detail?.playlist?.id)
+
+        slow.complete(PlaylistDetailUi(
+            PlaylistUi(1, "Old", null, 0, "other", false, false),
+            emptyList(), 0, 0, 0,
+        ))
+        advanceUntilIdle()
+        assertEquals(LibraryViewModel.LIKED_PLAYLIST_ID,
+            viewModel.state.value.detail?.playlist?.id)
+        assertEquals(false, viewModel.state.value.detailLoading)
     }
 }
