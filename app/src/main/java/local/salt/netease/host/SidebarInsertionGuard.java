@@ -56,6 +56,7 @@ final class SidebarInsertionGuard<T> {
         }
 
         T replayCallback() { return existing == null ? null : existing.callback; }
+        boolean mounted() { return initialCommitted || existing != null; }
     }
 
     private static final class Mount<T> {

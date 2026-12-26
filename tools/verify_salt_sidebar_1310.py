@@ -33,19 +33,19 @@ def main():
                 dex = DEX(ar.read(name))
                 classes.update((x.get_name(), x) for x in dex.get_classes())
     def cls(owner):
-        return classes['Landroidx/media3/' + owner + ';']
+        return classes[owner if owner.startswith('Lcom/') else 'Landroidx/media3/' + owner + ';']
     def field(owner, name, descriptor, static=False):
         found = [f for f in cls(owner).get_fields() if f.get_name() == name and
                  f.get_descriptor() == descriptor]
         require(len(found) == 1, f'Field {owner} {name!r} mismatch')
         flags = found[0].get_access_flags_string().split()
         require('public' in flags and ('static' in flags) == static, f'Field access mismatch: {name!r}')
-    def method(owner, name, descriptor, static=False):
+    def method(owner, name, descriptor, static=False, final=True):
         found = [m for m in cls(owner).get_methods() if m.get_name() == name and
                  m.get_descriptor().replace(' ', '') == descriptor]
         require(len(found) == 1, f'Method {owner} {name!r} mismatch')
         flags = found[0].get_access_flags_string().split()
-        require('public' in flags and 'final' in flags and ('static' in flags) == static,
+        require('public' in flags and ('final' in flags) == final and ('static' in flags) == static,
                 f'Method access mismatch: {name!r}')
         return found[0]
     def code(method):
@@ -56,6 +56,24 @@ def main():
         return result
     def contains(code, offset, token):
         require(token in code.get(offset, ''), f'Expected {token!r} at {offset:04x}')
+    # MainActivity delegates through two superclasses, then the virtual content
+    # method dispatches back to MainActivity before onStart.
+    require(apk.get_attribute_value('application', 'name') == 'com.salt.music.App', 'Application mismatch')
+    method('Lcom/salt/music/App;', 'onCreate', '()V')
+    activity = 'Lcom/salt/music/ui/MainActivity;'
+    method(activity, 'onStart', '()V')
+    on_create = '(Landroid/os/Bundle;)V'
+    contains(code(method(activity, 'onCreate', on_create)), 0x16,
+             'Landroidx/media3/\u0b36;->onCreate' + on_create)
+    contains(code(method('\u0b36', 'onCreate', on_create, final=False)), 0,
+             'Landroidx/media3/\u0a23;->onCreate' + on_create)
+    contains(code(method('\u0a23', 'onCreate', on_create, final=False)), 0x2d,
+             'Landroidx/media3/\u0a23;->\u078d()V')
+    contains(code(method(activity, '\u078d', '()V')), 0x34, 'Landroidx/media3/\u080c;->\u037f(')
+    helper = code(method('\u080c', '\u037f', '(Landroidx/media3/\u080b;Landroidx/media3/\u0c39;)V',
+                         static=True, final=False))
+    for call in (0x24, 0x31):
+        contains(helper, call, 'Landroidx/compose/ui/platform/ComposeView;->setContent(')
     field('mc2', '\u0560', 'I')
     field('ct', '\u0560', 'I')
     field('uc0', '\u07a0', 'J')
@@ -92,7 +110,7 @@ def main():
     callbacks = code(method('ct', 'invoke', '()Ljava/lang/Object;'))
     contains(callbacks, 0x0014, '"about"')
     contains(callbacks, 0x001d, '"settings"')
-    print('PASS: exact APK hash, parent row order/skip/remember boundary, row restart callback, movable-group implementation and host call-site pair, distinct native about/settings route callbacks. Static only.')
+    print('PASS: exact APK hash, App and MainActivity lifecycle through ComposeView.setContent, parent row order/skip/remember boundary, row restart callback, movable-group implementation and host call-site pair, distinct native about/settings route callbacks. Static only.')
 
 if __name__ == '__main__':
     main()

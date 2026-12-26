@@ -138,11 +138,22 @@ public final class HostSidebarObservation {
         }
     }
 
-    public static void onStarted(Activity activity) {
+    /** Observe early bodies even if no started Activity can yet accept a new row. */
+    public static void onCreating(Activity activity) {
         if (!installed || !mainThread() || active.get() == activity) return;
         active = new WeakReference<>(activity);
         MATCHER.clear();
         LOGGED.clear();
+        log("state=CREATING");
+    }
+
+    public static void onStarted(Activity activity) {
+        if (!installed || !mainThread()) return;
+        if (active.get() != activity) {
+            active = new WeakReference<>(activity);
+            MATCHER.clear();
+            LOGGED.clear();
+        }
         log("state=STARTED");
     }
 

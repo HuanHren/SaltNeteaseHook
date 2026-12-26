@@ -41,6 +41,7 @@ public final class HostSidebarNativeExperiment {
     static final String GROUP_DATA_KEY = "local.salt.netease.native.sidebar.entry/v1";
     static final String TITLE = "网易云音乐";
     private static final SidebarInsertionGuard<Object> GUARD = new SidebarInsertionGuard<>();
+    private static final SidebarStartup STARTUP = new SidebarStartup();
     private static final Set<String> LOGGED = new HashSet<>();
     private static final ThreadLocal<SidebarInsertionGuard.Scope<Object>> SCOPES = new ThreadLocal<>();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
@@ -75,12 +76,12 @@ public final class HostSidebarNativeExperiment {
 
     /** Read the module's private option and hash the actual APK on a worker, never during
      * composition. It is frozen for this process; turning the option off needs restart. */
-    public static void prepare(Activity activity, ClassLoader loader, SaltHostContract contract) {
+    public static void prepare(Application app, SaltHostContract contract) {
         if (attempted || !mainThread() || contract != SaltHostContract.forVersion(VERSION)) return;
-        attempted = true;
         logOnce("PREPARE_STARTED");
-        Application app = activity.getApplication();
-        String apk = activity.getApplicationInfo().sourceDir;
+        ClassLoader loader = app.getClassLoader();
+        String apk = app.getApplicationInfo().sourceDir;
+        String[] splits = app.getApplicationInfo().splitSourceDirs;
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(Activity a, Bundle state) {}
             @Override public void onActivityStarted(Activity a) {}
@@ -91,28 +92,51 @@ public final class HostSidebarNativeExperiment {
             @Override public void onActivityDestroyed(Activity a) { onStopped(a); }
         });
         Thread worker = new Thread(() -> {
+            Bundle config;
             try {
-                Bundle config = app.getContentResolver().call(
+                config = HostOptionRead.read(() -> app.getContentResolver().call(
                         Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
-                        NativeSidebarPreferences.READ_METHOD, null, null);
-                if (config == null || !config.getBoolean(NativeSidebarPreferences.REQUESTED_KEY, false)) {
+                        NativeSidebarPreferences.READ_METHOD, null, null),
+                        () -> MAIN.post(() -> logOnce("CONFIG_RETRY")));
+                if (config == null || !config.containsKey(NativeSidebarPreferences.REQUESTED_KEY)) {
+                    MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:NO_RESULT"));
+                    return;
+                }
+                if (!config.getBoolean(NativeSidebarPreferences.REQUESTED_KEY, false)) {
                     MAIN.post(() -> logOnce("DISABLED"));
                     return;
                 }
-                if (!EXACT_APK_SHA256.equals(sha256(apk))) {
+            } catch (Throwable error) {
+                if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+                MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:" + error.getClass().getSimpleName()));
+                return;
+            }
+            try {
+                if ((splits != null && splits.length > 0) || !EXACT_APK_SHA256.equals(sha256(apk))) {
                     MAIN.post(() -> logOnce("APK_MISMATCH"));
                     return;
                 }
-                MAIN.post(() -> install(app, loader));
+                STARTUP.verified(() -> install(app, loader), MAIN::post);
             } catch (Throwable error) {
-                MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:" + error.getClass().getSimpleName()));
+                MAIN.post(() -> logOnce("APK_UNAVAILABLE:" + error.getClass().getSimpleName()));
             }
         }, "SaltNeteaseSidebarVerify");
         worker.start();
+        attempted = true;
+    }
+
+    /** Only drain an already verified result here. Never wait for Binder or disk. */
+    public static void beforeCreate(Activity activity, SaltHostContract contract) {
+        if (!mainThread() || contract != SaltHostContract.forVersion(VERSION)) return;
+        logOnce("BEFORE_ACTIVITY_CREATE");
+        prepare(activity.getApplication(), contract);
+        STARTUP.onMainActivity();
     }
 
     public static void onStarted(Activity activity) {
-        if (mainThread()) active = new WeakReference<>(activity);
+        if (!mainThread()) return;
+        active = new WeakReference<>(activity);
+        if (attempted) STARTUP.onMainActivity();
     }
 
     public static void onStopped(Activity activity) {
@@ -265,10 +289,12 @@ public final class HostSidebarNativeExperiment {
                         return;
                     }
                     if (token.previous == null) SCOPES.remove(); else SCOPES.set(token.previous);
-                    if (GUARD.complete(token, !param.hasThrowable())) logOnce("NATIVE_SEQUENCE_COMPLETE");
+                    if (GUARD.complete(token, !param.hasThrowable())) {
+                        logOnce(token.mounted() ? "NATIVE_SEQUENCE_COMPLETE" : "ORIGINAL_SEQUENCE_ONLY");
+                    }
                     else if (token.target && token.position != 0) {
                         logOnce("NATIVE_SEQUENCE_INCOMPLETE");
-                        if (!param.hasThrowable() && (token.replayCallback() != null || token.initialCommitted)) {
+                        if (!param.hasThrowable() && token.mounted()) {
                             failed = true;
                             param.setThrowable(new IllegalStateException("Native sidebar sequence did not finish"));
                         }
@@ -293,7 +319,7 @@ public final class HostSidebarNativeExperiment {
         failed = true;
         logOnce(reason);
         // A previously mounted group must not disappear silently on a replay.
-        if (scope.replayCallback() != null || scope.initialCommitted) {
+        if (scope.mounted()) {
             if (!param.hasThrowable()) {
                 param.setThrowable(new IllegalStateException("Native sidebar replay mismatch"));
             }
@@ -348,6 +374,9 @@ public final class HostSidebarNativeExperiment {
         return hex.toString();
     }
     private static void logOnce(String state) {
-        if (LOGGED.add(state)) XposedBridge.log("SaltNeteaseHook: SIDEBAR_NATIVE state=" + state);
+        if (LOGGED.add(state)) {
+            try { XposedBridge.log("SaltNeteaseHook: SIDEBAR_NATIVE state=" + state); }
+            catch (Throwable ignored) {}
+        }
     }
 }

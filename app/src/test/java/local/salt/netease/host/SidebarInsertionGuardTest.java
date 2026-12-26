@@ -33,6 +33,7 @@ public class SidebarInsertionGuardTest {
         SidebarInsertionGuard.Scope<Object> initial = guard.begin(null, 1, composer, KEY, true);
         assertEquals(SidebarInsertionGuard.Result.INITIAL_INSERT, prefix(initial, true, true));
         assertTrue(guard.commitInitial(initial, callback));
+        assertTrue(initial.mounted());
         assertFalse(guard.commitInitial(initial, callback));
         about(initial);
         for (int n = 0; n < 4; n++) {
@@ -41,6 +42,7 @@ public class SidebarInsertionGuardTest {
             // bound weakly and runtime click checks the active Activity separately.
             assertEquals(SidebarInsertionGuard.Result.REPLAY, prefix(replay, false, false));
             assertSame(callback, replay.replayCallback());
+            assertTrue(replay.mounted());
             about(replay);
         }
     }
@@ -66,9 +68,11 @@ public class SidebarInsertionGuardTest {
         assertEquals(SidebarInsertionGuard.Result.WAIT_INITIAL, prefix(old, false, true));
         assertFalse(guard.commitInitial(old, new Object()));
         about(old);
+        assertFalse(old.mounted());
         SidebarInsertionGuard.Scope<Object> notActive = guard.begin(null, 1, composer, KEY, true);
         assertEquals(SidebarInsertionGuard.Result.WAIT_INITIAL, prefix(notActive, true, false));
         about(notActive);
+        assertFalse(notActive.mounted());
         SidebarInsertionGuard.Scope<Object> changedMidway = guard.begin(null, 1, composer, KEY, true);
         assertEquals(SidebarInsertionGuard.Result.WAIT_INITIAL, prefix(changedMidway, false, true));
     }

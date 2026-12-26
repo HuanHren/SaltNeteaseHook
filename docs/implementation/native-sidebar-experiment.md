@@ -113,9 +113,39 @@ On device:
 
 ### Diagnosing a missing row before relaxing any guard
 
-The native hook is currently prepared after MainActivity.onStart returns. The
-provider read and full APK hash run asynchronously, and installation is posted
-to the main thread. The read-only observer reports fixed timing enums alongside
+On the beta.14 phone run the first inserting parent and both original rows
+appeared about 72 ms after `PREPARE_STARTED`. They were observed **before**
+installation. About 87 ms later the single provider call failed with
+`CONFIG_UNAVAILABLE:IllegalArgumentException`. The first service bind also
+failed and the next one succeeded. This establishes a missed body and an
+unavailable setting, without establishing the value of the setting or an ABI
+failure. The device's startup policy remains unchanged.
+
+The expanded APK verifier checks the manifest Application and both exact
+lifecycle methods. MainActivity.onCreate @0016 reaches the two superclass
+implementations. The base virtual call @002d dispatches to MainActivity's
+content method. Its @0034 helper reaches ComposeView.setContent at @0024 or
+@0031. This is a call path, not a timestamp for the first actual composition.
+
+The updated experiment starts a worker before com.salt.music.App.onCreate.
+The worker reads the option, then checks the exact single APK when requested.
+Only a null provider result or IllegalArgumentException schedules another
+read, after 80, 250 and 750 ms at most. `CONFIG_RETRY` is logged once.
+Permission denial, opt-out, APK mismatch and ABI failure are terminal.
+No result is reported as `CONFIG_UNAVAILABLE:NO_RESULT`. An actual false
+option is reported as `DISABLED`. A matching split base alone cannot qualify.
+
+Before MainActivity.onCreate the read-only observer starts (`CREATING`) and
+`BEFORE_ACTIVITY_CREATE` drains any verified, pending installation on the
+main thread. The posted completion and the onStart fallback can also consume
+that result, at most once, without blocking on the worker. A service-only
+process never consumes the UI installation. Mutation still requires the
+started Activity and every existing insertion guard. Late verification can
+still miss the first body. No existing composition is rebuilt or retrofitted.
+`ORIGINAL_SEQUENCE_ONLY` distinguishes a complete settings/about call pair
+without an inserted group from `NATIVE_SEQUENCE_COMPLETE`.
+
+The read-only observer reports fixed timing enums alongside
 SIDEBAR_NATIVE without exposing a composer identity, composite key or title:
 `PREPARE_STARTED`, `PARENT_OBSERVED_BEFORE_INSTALL_INSERTING`,
 `NATIVE_ROWS_OBSERVED_BEFORE_INSTALL`, `OPT_IN_INSTALLED`, and corresponding

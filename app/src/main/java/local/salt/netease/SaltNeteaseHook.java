@@ -1,10 +1,13 @@
 package local.salt.netease;
 
 import android.app.Activity;
+import android.app.Application;
+import android.content.Context;
 import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.os.Build;
+import android.os.Bundle;
 
 import de.robv.android.xposed.IXposedHookLoadPackage;
 import de.robv.android.xposed.XC_MethodHook;
@@ -39,6 +42,34 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
         PlaybackDiagnostics.configureProcess(TARGET_PACKAGE);
         PlaybackDiagnostics.success(null, null,
                 PlaybackDiagnostics.Stage.MODULE_LOADED, 0L, "entry=handleLoadPackage");
+        // Independent of the player adapter and floating entry. Either early hook can be
+        // unavailable without preventing the original onStart initialization below.
+        installHook("sidebar application preparation", () -> XposedHelpers.findAndHookMethod(
+                "com.salt.music.App", loadPackageParam.classLoader, "onCreate", new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        Application app = (Application) param.thisObject;
+                        try {
+                            HostSidebarNativeExperiment.prepare(app,
+                                    SaltHostContract.forVersion(hostVersionCode(app)));
+                        } catch (Throwable ignored) {
+                            XposedBridge.log(TAG + ": SIDEBAR_NATIVE state=EARLY_PREPARE_UNAVAILABLE");
+                        }
+                    }
+                }));
+        installHook("sidebar activity preparation", () -> XposedHelpers.findAndHookMethod(
+                MAIN_ACTIVITY, loadPackageParam.classLoader, "onCreate", Bundle.class, new XC_MethodHook() {
+                    @Override protected void beforeHookedMethod(MethodHookParam param) {
+                        Activity activity = (Activity) param.thisObject;
+                        try {
+                            SaltHostContract contract = SaltHostContract.forVersion(hostVersionCode(activity));
+                            HostSidebarObservation.install(activity, activity.getClassLoader(), contract);
+                            HostSidebarObservation.onCreating(activity);
+                            HostSidebarNativeExperiment.beforeCreate(activity, contract);
+                        } catch (Throwable ignored) {
+                            XposedBridge.log(TAG + ": SIDEBAR_NATIVE state=EARLY_ACTIVITY_UNAVAILABLE");
+                        }
+                    }
+                }));
         try {
             XposedHelpers.findAndHookMethod(MAIN_ACTIVITY, loadPackageParam.classLoader,
                     "onStart", new XC_MethodHook() {
@@ -75,6 +106,11 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
         }
     }
 
+    private static long hostVersionCode(Context context) throws PackageManager.NameNotFoundException {
+        PackageInfo info = context.getPackageManager().getPackageInfo(TARGET_PACKAGE, 0);
+        return Build.VERSION.SDK_INT >= 28 ? info.getLongVersionCode() : info.versionCode;
+    }
+
     private static synchronized void initializeForSupportedHost(Activity activity) {
         if (initialized || unsupported) {
             if (initialized) {
@@ -88,10 +124,7 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
             return;
         }
         try {
-            PackageInfo info = activity.getPackageManager().getPackageInfo(
-                    TARGET_PACKAGE, 0);
-            long versionCode = Build.VERSION.SDK_INT >= 28
-                    ? info.getLongVersionCode() : info.versionCode;
+            long versionCode = hostVersionCode(activity);
             SaltHostContract contract = SaltHostContract.forVersion(versionCode);
             if (contract == null) {
                 unsupported = true;
@@ -113,7 +146,7 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
             HostSidebarObservation.install(activity, classLoader, contract);
             // A failure to prepare the opt-in experiment must never block the floating entry.
             try {
-                HostSidebarNativeExperiment.prepare(activity, classLoader, contract);
+                HostSidebarNativeExperiment.prepare(activity.getApplication(), contract);
             } catch (Throwable error) {
                 XposedBridge.log(TAG + ": SIDEBAR_NATIVE state=PREPARE_UNAVAILABLE:"
                         + error.getClass().getSimpleName());
