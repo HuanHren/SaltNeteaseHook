@@ -39,11 +39,16 @@ public final class HostFdTraceExperiment {
         String apk = activity.getApplicationInfo().sourceDir;
         new Thread(() -> {
             try {
-                Bundle cfg = context.getContentResolver().call(
+                Bundle cfg = HostOptionRead.read(() -> context.getContentResolver().call(
                         Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
-                        FdTracePreferences.READ_METHOD, null, null);
+                        FdTracePreferences.READ_METHOD, null, null),
+                        () -> XposedBridge.log("SaltNetease FD_TRACE status=CONFIG_RETRY"));
                 byte[] key = cfg == null ? null : cfg.getByteArray(FdTracePreferences.KEY);
-                if (key == null || key.length != 32) return;
+                if (key == null || key.length != 32) {
+                    XposedBridge.log("SaltNetease FD_TRACE status=" +
+                            (cfg == null ? "UNAVAILABLE" : "DISABLED_OR_EXPIRED"));
+                    return;
+                }
                 if (!APK_HASH.equals(sha256(apk))) {
                     XposedBridge.log("SaltNetease FD_TRACE status=APK_MISMATCH");
                     return;

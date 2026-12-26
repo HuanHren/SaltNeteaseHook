@@ -13,7 +13,7 @@ $ErrorActionPreference = 'Stop'
 $workspace = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
 $Flavor = $Flavor.ToLowerInvariant()
 $variantTask = if ($Flavor -eq 'glass') { 'Glass' } else { 'Legacy' }
-$versionName = if ($Flavor -eq 'glass') { '1.0.0-beta.14' } else { '1.0.0-beta.14-compat' }
+$versionName = if ($Flavor -eq 'glass') { '1.0.0-beta.15-test.1' } else { '1.0.0-beta.15-test.1-compat' }
 if ([string]::IsNullOrWhiteSpace($Output)) {
     $Output = Join-Path $workspace "SaltNeteaseHook-$versionName.apk"
 }
