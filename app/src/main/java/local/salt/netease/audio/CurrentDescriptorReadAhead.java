@@ -46,7 +46,7 @@ final class CurrentDescriptorReadAhead implements AutoCloseable {
             if (!adjacent) {
                 if (prior >= 0L) {
                     if (inFlight != null) inFlight.cancel();
-                    reader.discardReadAhead();
+                    reader.repositionReadAhead(offset + count - 1);
                 }
             } else if (inFlight == null) {
                 token = new AudioCancellation();

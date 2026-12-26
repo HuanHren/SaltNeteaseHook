@@ -98,6 +98,40 @@ public class CurrentDescriptorPrefetchTest {
         } finally { release.countDown(); workers.shutdownNow(); }
     }
 
+    @Test public void nonAdjacentCallbackInsideWindowDoesNotLoseOfflineCoverage() throws Exception {
+        AtomicBoolean offline = new AtomicBoolean();
+        AudioTestSupport.FakeTransport transport = new AudioTestSupport.FakeTransport((req, token) -> {
+            if (offline.get()) throw new IOException("offline");
+            return AudioTestSupport.partial(data, req);
+        });
+        try (RangedAudioReader reader = reader(transport);
+             CurrentDescriptorReadAhead ahead = new CurrentDescriptorReadAhead(reader, Runnable::run, () -> true)) {
+            consume(reader, 0); ahead.onReadCompleted(0, 32);
+            consume(reader, 32); ahead.onReadCompleted(32, 32);
+            assertEquals(5, transport.requestCount());
+            offline.set(true);
+            // AppFuse need not deliver every intermediate page through this callback.
+            consume(reader, 128); ahead.onReadCompleted(128, 32);
+            consume(reader, 192);
+            consume(reader, 256);
+            assertEquals(5, transport.requestCount());
+            assertThrows(IOException.class, () -> consume(reader, 64)); // skipped range reclaimed
+        }
+    }
+
+    @Test public void overlappingForwardWindowDoesNotFetchTheSameBlocksAgain() throws Exception {
+        AudioTestSupport.FakeTransport transport = new AudioTestSupport.FakeTransport(
+                (req, token) -> AudioTestSupport.partial(data, req));
+        try (RangedAudioReader reader = reader(transport);
+             CurrentDescriptorReadAhead ahead = new CurrentDescriptorReadAhead(reader, Runnable::run, () -> true)) {
+            for (int at : new int[]{0, 32, 128, 160, 256, 288}) {
+                consume(reader, at);
+                ahead.onReadCompleted(at, 32);
+            }
+            assertEquals(9, transport.requestCount());
+        }
+    }
+
     @Test public void backwardSeekReclaimsTheOldWindowAndRefillsTheNewOne() throws Exception {
         AtomicBoolean offline = new AtomicBoolean();
         AudioTestSupport.FakeTransport transport = new AudioTestSupport.FakeTransport((req, token) -> {

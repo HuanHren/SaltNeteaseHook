@@ -381,6 +381,25 @@ public final class RangedAudioReader implements AudioReadSession {
         }
     }
 
+    // A gap in proxy callbacks is not proof that every verified range is obsolete.
+    // Cancel old work immediately, retaining only bytes inside the new window of
+    // this exact reader. Host seek/reset, revocation and release still clear it.
+    void repositionReadAhead(long lastByte) {
+        long last = lastByte / blockSize;
+        synchronized (blocks) {
+            cancelSpeculative();
+            java.util.Iterator<Long> iterator = future.iterator();
+            while (iterator.hasNext()) {
+                long index = iterator.next();
+                if (index <= last || index - last > window) {
+                    iterator.remove();
+                    blocks.remove(index);
+                }
+            }
+            trimToCapacity();
+        }
+    }
+
     void discardReadAhead() {
         synchronized (blocks) {
             cancelSpeculative();
