@@ -77,6 +77,7 @@ public final class HostRecoveryController {
     // The legacy single-URI adapter receives the same process-wide callbacks.
     // It must not clear another adapter's active descriptor when it has no queue.
     private boolean descriptorPublished;
+    private int decoderProbeMisses;
     private boolean closed;
     private long requestStartedNs;
     private boolean capabilitiesMarked;
@@ -128,6 +129,7 @@ public final class HostRecoveryController {
             return;
         }
         clearDescriptorTrace();
+        decoderProbeMisses = 0;
         activeSnapshot = snapshot;
         activeCallback = callback;
         dispatchedRequestId = null;
@@ -197,24 +199,55 @@ public final class HostRecoveryController {
         return canObserve() && lastPlaybackState == PlaybackState.OUTPUT_UNCONFIRMED;
     }
 
+    /**
+     * Return whether the same confirmed current entry should be re-observed.
+     * A temporary output gap revokes speculation immediately, but does not
+     * strand the observer when the native player recovers without a callback.
+     * Never renew an unconfirmed descriptor, dispatch, or invoke transport controls.
+     */
     boolean renewCurrentDecoder() {
-        if (!canObserve() || lastPlaybackState != PlaybackState.PLAYING) return false;
+        if (!canObserve() || !queueConfirmed ||
+                (lastPlaybackState != PlaybackState.PLAYING
+                 && lastPlaybackState != PlaybackState.BUFFERING
+                 && lastPlaybackState != PlaybackState.OUTPUT_UNCONFIRMED)) {
+            clearDescriptorTrace();
+            decoderProbeMisses = 0;
+            return false;
+        }
         try {
             if (host.getReadinessToken() != hostInstance) {
                 clearDescriptorTrace();
+                decoderProbeMisses = 0;
                 return false;
             }
             HostStateSnapshot state = host.readState();
             String entry = state == null || state.activeSongId == null ? null : entryIdForHostSong(state.activeSongId);
-            if (state != null && state.playbackAvailable && state.controllerPlaying && state.outputActive
-                    && !state.buffering && entry != null && entry.equals(lastPlaybackEntryId)
-                    && state.activeSongId.equals(state.publishedSongId) && queueMatches(state.normalSongIds)) {
-                descriptorPublished = true;
-                host.onDecoder(activeSnapshot, activeSnapshot.findEntry(entry));
-                return true;
+            boolean matches = state != null && queueMatches(state.normalSongIds);
+            if (state != null) {
+                // Periodic state diagnostics are independent of whether prefetch is permitted.
+                try { host.onHostState(state, matches); } catch (Throwable ignored) { }
+            }
+            if (state != null && state.playbackAvailable && matches && entry != null
+                    && entry.equals(lastPlaybackEntryId) && state.activeSongId.equals(state.publishedSongId)) {
+                if (state.controllerPlaying && state.outputActive && !state.buffering) {
+                    QueueEntry current = activeSnapshot.findEntry(entry);
+                    if (current != null) {
+                        decoderProbeMisses = 0;
+                        descriptorPublished = true;
+                        host.onDescriptorCurrent(activeSnapshot, current, true, false);
+                        host.onDecoder(activeSnapshot, current);
+                        return true;
+                    }
+                }
+                clearDescriptorTrace();
+                // No speculative reads: keep only the observation alive for up to 30 s.
+                if (state.controllerPlaying || state.buffering) {
+                    return ++decoderProbeMisses <= 12;
+                }
             }
         } catch (Throwable ignored) { }
         clearDescriptorTrace();
+        decoderProbeMisses = 0;
         return false;
     }
 

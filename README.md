@@ -11,7 +11,7 @@
 - 新版：`13.1.0` / `2026122401`（APK SHA-256 `c2353bb3ba39495aaa7061607b12a314a5885e73a715fccde1af60d059566a46`）
 - 新版已核对静态 DEX ABI，在指定真机验证了侧栏入口和合成数据解码。范围及待测项见[测试版验收记录](docs/reviews/test24-device.md)。
 - 模块不限定 CPU 架构；参考宿主安装包为 `arm64-v8a`
-- 当前开发版本：`1.0.0-beta.15-test.5` (25)，仅供覆盖升级测试，未正式发布。
+- 当前开发版本：`1.0.0-beta.15-test.6` (26)，仅供覆盖升级测试，未正式发布。
 
 ## 功能
 
@@ -67,7 +67,7 @@
 
 - `glass`（Android 12 / API 31+）是现代设备版本，使用 Glasmio 0.1.7 公开的低层渲染 API。Android 13 / API 33+ 启用真实 AGSL 折射及模糊，Android 12 仅可模糊。关闭玻璃开关、软件渲染或宽屏导航时不会加载活动折射层。减动画设置会停止选中动画，不撤销用户明确选择的材质。
 - `legacy`（Android 7 / API 24+，版本名后缀 `-compat`）保留同样的图标布局、操作及数据，只使用清晰的不透明背景，完全不依赖 API31+ 的 Glasmio 类。它不是液态折射。
-- 两个产品的 applicationId 相同，版本码均 25；不能并排安装，使用**同一原签名**后可覆盖更新并保留数据。主推荐现代设备安装 glass，旧设备安装 legacy。
+- 两个产品的 applicationId 相同，版本码均 26；不能并排安装，使用**同一原签名**后可覆盖更新并保留数据。主推荐现代设备安装 glass，旧设备安装 legacy。
 
 直接构建与运行两者的测试：
 
@@ -90,7 +90,7 @@ pwsh -ExecutionPolicy Bypass -File .\build.ps1 -Flavor legacy
 ```
 
 签名脚本应沿用现有盐桥 keystore，最终文件名分别为
-`SaltNeteaseHook-1.0.0-beta.15-test.5.apk` 与 `SaltNeteaseHook-1.0.0-beta.15-test.5-compat.apk`，
+`SaltNeteaseHook-1.0.0-beta.15-test.6.apk` 与 `SaltNeteaseHook-1.0.0-beta.15-test.6-compat.apk`，
 以及对应 `-debug.apk`；签名前仍须核对原证书。
 
 ## 源码结构

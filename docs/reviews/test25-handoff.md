@@ -29,3 +29,7 @@
 ## 合成探针尝试
 
 用户已批准重启宿主和运行合成队列。独立探针签名验证通过，但手机返回 INSTALL_FAILED_USER_RESTRICTED: Install canceled by user。安装步骤未成功，后续重启宿主、提交合成队列未执行；不绕过手机限制，不把探针编译或安装尝试计作真机通过。正式 test.5 模块仍为已核实安装的版本。后续可由用户使用其合法音源正常播放，采集必要的脱敏状态日志。
+
+## 后续真机结果（同一天）
+
+用户重新授权并在手机端同意临时探针安装。42 秒合成音频测试 INSTRUMENTATION_CODE -1，15 次需求读取、29 次预读，模拟断网第 7–12 秒期间 waits=0；确认 fd-2，与 4,456,448 字节预算（约 25,263 ms）对应。椒盐原生 hook 日志确认 artwork outcome=bitmap_supplied、lyric outcome=document_supplied，侧栏 ROW_CALL_INSERTED / NATIVE_SEQUENCE_COMPLETE；实际截图显示合成 QA 封面和 Salt QA line 14。探针已卸载。未将合成测试当作实际网络稳定性或听感验证。用户随后自行播放正常曲目，并明确授权切换其他应用测试，见 test26-background-recovery.md。

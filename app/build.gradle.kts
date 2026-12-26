@@ -19,8 +19,8 @@ android {
         applicationId = "local.salt.netease"
         minSdk = 24
         targetSdk = 35
-        versionCode = 25
-        versionName = "1.0.0-beta.15-test.5"
+        versionCode = 26
+        versionName = "1.0.0-beta.15-test.6"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 

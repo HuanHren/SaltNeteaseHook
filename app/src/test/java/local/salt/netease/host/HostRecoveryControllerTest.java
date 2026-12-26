@@ -3,6 +3,7 @@ package local.salt.netease.host;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertNotSame;
+import static org.junit.Assert.assertNull;
 import static org.junit.Assert.assertTrue;
 
 import java.util.ArrayList;
@@ -357,6 +358,49 @@ public class HostRecoveryControllerTest {
         assertFalse(controller.renewCurrentDecoder());
         assertEquals(null, host.decoderEntry);
         assertEquals(1, host.submissions.size());
+    }
+
+    @Test public void heartbeatRechecksTransientOutputLossWithoutLeasingUntilConfirmedRecovery() {
+        submitAndPublishPlaying(snapshot);
+        host.publishPlayback(snapshot, true, false, true, 2_000L);
+        // The host may not emit a callback for this temporary stall or recovery.
+        assertTrue("Keep a bounded observation alive during a confirmed current-track stall",
+                controller.renewCurrentDecoder());
+        assertNull("Do not renew speculative authorization while output is absent", host.decoderEntry);
+        host.publishPlaying(snapshot);
+        assertTrue(controller.renewCurrentDecoder());
+        assertEquals(snapshot.getStartEntryId(), host.decoderEntry);
+        assertEquals(1, host.submissions.size());
+        assertEquals(0, host.pauses);
+        host.publishPaused(snapshot);
+        assertFalse(controller.renewCurrentDecoder());
+        assertNull(host.decoderEntry);
+    }
+
+    @Test public void heartbeatStopsOnUnrelatedQueueEvenAfterTransientOutputLoss() {
+        submitAndPublishPlaying(snapshot);
+        host.publishPlayback(snapshot, true, false, false, 2_000L);
+        assertTrue(controller.renewCurrentDecoder());
+        assertNull(host.decoderEntry);
+        host.publishExternalQueue();
+        assertFalse(controller.renewCurrentDecoder());
+        assertNull(host.decoderEntry);
+        assertEquals(1, host.submissions.size());
+        assertEquals(0, host.pauses);
+    }
+
+
+    @Test public void permanentOutputLossStopsObservationAfterFiniteBudget() {
+        submitAndPublishPlaying(snapshot);
+        host.publishPlayback(snapshot, true, false, false, 2000L);
+        for (int i = 0; i < 12; i++) {
+            assertTrue(controller.renewCurrentDecoder());
+            assertNull(host.decoderEntry);
+        }
+        assertFalse(controller.renewCurrentDecoder());
+        assertNull(host.decoderEntry);
+        assertEquals(1, host.submissions.size());
+        assertEquals(0, host.pauses);
     }
 
     @Test public void pausedBufferingOrSilentHostLosesDecoderLeaseWithoutFakeTransportControls() {

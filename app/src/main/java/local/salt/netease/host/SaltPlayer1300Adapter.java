@@ -195,14 +195,7 @@ public class SaltPlayer1300Adapter implements HostAdapter {
     /** Observe (never redispatch) a few times after an output mismatch. */
     private void maybeScheduleOutputProbe() {
         int generation = requestGeneration;
-        if (host.decoderCurrent && decoderPoll != generation && !closed) {
-            decoderPoll = generation;
-            mainHandler.postDelayed(() -> {
-                if (closed || generation != requestGeneration) return;
-                decoderPoll = -1;
-                if (recovery.renewCurrentDecoder()) maybeScheduleOutputProbe();
-            }, 2500L);
-        }
+        if (host.decoderCurrent && !closed) scheduleDecoderProbe(generation);
         if (outputProbeGeneration != generation) {
             outputProbeGeneration = generation;
             outputProbeAttempts = 0;
@@ -224,6 +217,18 @@ public class SaltPlayer1300Adapter implements HostAdapter {
             recovery.observeOutputIfUnconfirmed();
             maybeScheduleOutputProbe();
         }, 750L);
+    }
+
+    private void scheduleDecoderProbe(int generation) {
+        if (closed || generation != requestGeneration || decoderPoll == generation) return;
+        decoderPoll = generation;
+        mainHandler.postDelayed(() -> {
+            if (closed || generation != requestGeneration) return;
+            decoderPoll = -1;
+            // A transient revoked lease must not stop re-observing the same confirmed track.
+            // The controller returns false on pause, stale entry, replacement, or timeout.
+            if (recovery.renewCurrentDecoder()) scheduleDecoderProbe(generation);
+        }, 2500L);
     }
 
     private static void postActive(AdapterAction action) {
