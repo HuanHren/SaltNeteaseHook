@@ -23,13 +23,13 @@ internal fun FdTraceExperimentSetting() {
     val context = LocalContext.current
     var enabled by remember(context) { mutableStateOf(FdTracePreferences.requested(context)) }
     var notice by remember { mutableStateOf<String?>(null) }
-    ItemSwitcher(state = enabled, text = "播放文件诊断（实验）", onChange = { value ->
+    ItemSwitcher(state = enabled, text = "播放文件诊断（限时）", onChange = { value ->
         notice = if (runCatching { FdTracePreferences.setRequested(context, value) }.getOrDefault(false)) {
             enabled = value
             "已保存；完全退出并重启椒盐与桥接后生效。"
         } else "保存失败，请重试。"
     })
-    Text("仅观察已授权文件的匿名打开、拖动、关闭与当前曲目变化；不预加载或修改播放。默认关闭，椒盐诊断最多 15 分钟或 512 条；关闭后请完全退出并重启椒盐。",
+    Text("默认关闭。只记录已授权文件的匿名打开、拖动、关闭与当前曲目变化；不会改变播放或自动预缓冲。每次会话最多 15 分钟或 512 条，关闭后请完全退出并重启椒盐。排障结束建议关闭。",
         modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
         fontSize = 13.sp, color = SaltTheme.colors.subText)
     notice?.let { Text(it, modifier = Modifier.padding(horizontal = 14.dp, vertical = 4.dp),

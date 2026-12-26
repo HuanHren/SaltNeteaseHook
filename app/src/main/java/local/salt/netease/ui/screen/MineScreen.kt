@@ -484,14 +484,22 @@ fun MineScreen(
                                 ItemValue(text = "播放回执", sub = if (state.playbackCapability) "宿主已声明支持" else "未连接或未声明")
                             }
                         }
-                        item("output-protection-experiment") {
-                            MinePreferenceGroup("播放输出保护") {
+                        item("playback-stability") {
+                            MinePreferenceGroup("播放稳定性") {
+                                ItemValue(text = "自适应预缓冲", sub = "24 秒目标 · 16 MiB 上限")
+                                Text("在已核验的椒盐 13.1.0 中，对已确认且仍授权的当前解码文件自动尝试提前读取；实际缓冲随音质、内存及服务响应变化。不是整首下载，也不保证断网后必然连续播放。",
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 8.dp),
+                                    fontSize = 13.sp, color = SaltTheme.colors.subText)
                                 OutputProtectionExperimentSetting()
+                            }
+                        }
+                        item("descriptor-diagnostics") {
+                            MinePreferenceGroup("高级诊断") {
                                 FdTraceExperimentSetting()
                             }
                         }
                         item("sidebar-experiment") {
-                            MinePreferenceGroup("原生侧栏研究") {
+                            MinePreferenceGroup("原生入口") {
                                 NativeSidebarExperimentSetting()
                             }
                         }

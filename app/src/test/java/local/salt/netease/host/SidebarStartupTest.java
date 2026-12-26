@@ -46,4 +46,32 @@ public class SidebarStartupTest {
         assertTrue(queue.isEmpty());
         assertTrue(events.isEmpty());
     }
+
+    @Test public void coldProviderCanFinishWithinBoundedBeforeContentWait() throws Exception {
+        Thread worker = new Thread(() -> {
+            try { Thread.sleep(30); } catch (InterruptedException e) { throw new AssertionError(e); }
+            startup.verified(() -> events.add("install"), queue::add);
+        });
+        worker.start();
+        assertTrue(startup.beforeContent(1000));
+        events.add("setContent");
+        worker.join();
+        startup.onMainActivity();
+        queue.forEach(Runnable::run);
+        assertEquals(List.of("install", "setContent"), events);
+    }
+
+    @Test public void failedVerificationCompletesWithoutInstalling() {
+        startup.unavailable();
+        assertTrue(startup.beforeContent(1000));
+        assertTrue(events.isEmpty());
+    }
+
+    @Test public void deadlineExpiresAndNeverWaitsAgainInSameProcess() {
+        assertFalse(startup.beforeContent(0));
+        assertFalse(startup.beforeContent(1000));
+        startup.verified(() -> events.add("install"), queue::add);
+        queue.forEach(Runnable::run);
+        assertEquals(List.of("install"), events);
+    }
 }

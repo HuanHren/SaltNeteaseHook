@@ -9,9 +9,9 @@
 - 包名：`com.salt.music`
 - 旧版：`13.0.0` / `2026122201`（保留原适配）
 - 新版：`13.1.0` / `2026122401`（APK SHA-256 `c2353bb3ba39495aaa7061607b12a314a5885e73a715fccde1af60d059566a46`）
-- 新版已核对静态 DEX ABI，在指定真机验证了侧栏入口和合成数据解码。范围及待测项见[测试版验收记录](docs/reviews/test24-device.md)。
+- 新版已核对静态 DEX ABI，并在指定小米真机验证原生侧栏、合成音频、封面与歌词，以及真实音源切后台恢复。范围与局限见 [test.24](docs/reviews/test24-device.md)、[test.25](docs/reviews/test25-handoff.md) 和 [test.26](docs/reviews/test26-background-recovery.md)。
 - 模块不限定 CPU 架构；参考宿主安装包为 `arm64-v8a`
-- 当前开发版本：`1.0.0-beta.15-test.6` (26)，仅供覆盖升级测试，未正式发布。
+- 当前开发版本：`1.0.0-beta.15` (27)，Beta 发行版。
 
 ## 功能
 
@@ -22,6 +22,8 @@
 - 创建/删除/收藏/取消收藏歌单、添加/移除歌曲、红心失败回滚。
 - 九档请求音质与真实 `level/format/bitrate/expi`；授权失败按档位回退，不伪造高音质。
 - 按需 AudioProvider、Range、PFD、完整缓存、single-flight 和账号隔离。
+- 精确适配 13.1.0 的真实解码描述符自适应预缓冲，目标 24 秒、最多 16 MiB，授权与当前播放状态不明时停止投机读取。
+- 设置中提供原生侧栏入口（仅核验版本、默认优先；确认挂载才隐藏浮动入口）、输出保护（默认关闭、启用需确认）与限时匿名播放文件诊断。
 - AIDL 宿主交接：UI 进程保存队列与音源，椒盐读取只读 Manifest 并回传真实状态。
 - 共享封面转场、可拖动玻璃底栏、减少动效、主题和玻璃开关。
 - LRC/YRC、翻译、罗马音和封面身份缓存。
@@ -42,20 +44,20 @@
 
 ## 安装
 
-以下步骤只描述交付物用途；本次开发没有执行设备操作。
+以下为用户安装及覆盖更新步骤。Beta 测试包已在指定设备核验；其他设备和安装包可能不同。
 
 1. 手机已 Root，且 LSPosed 正常运行。
 2. 安装最终签名 Release APK。
 3. 在 LSPosed 中启用 **椒盐网易云桥**，作用域选择 `com.salt.music`。
 4. 按 LSPosed 提示重启，或强制停止椒盐音乐后重新打开。
-5. 使用椒盐右下方入口或独立 SaltUI 界面。
+5. 打开椒盐侧栏，核验的 13.1.0 官方安装包会优先使用设置与关于之间的网易云音乐入口；确认挂载后隐藏右下方浮动入口。若没有成功挂载，保留浮动入口；也可从独立 SaltUI 界面进入 我的 → 连接与诊断 → 原生侧栏入口，切换后重启椒盐。
 
 覆盖升级必须沿用同一签名证书；不要混用其他构建的签名包。
 
 ## 当前未验证边界
 
-- 未连接手机、未执行 ADB、未安装、未操作 LSPosed。
-- 未验证真实账号写入、真实听歌记录、BASS、USB、蓝牙、锁屏、宿主封面/歌词显示和帧率。
+- 单一指定设备已验证 Beta 测试包的原签名覆盖、侧栏、合成数据原生封面/歌词与短时和五分钟后台场景；实际听感未报告明显断音，但仍观察到非零 AudioTrack 欠载，不代表任意网络、音质或机型完全稳定。
+- 未全面验证真实账号写入、真实听歌记录、BASS 解码路径、USB、蓝牙、锁屏、多机型及帧率；各真实曲目的封面/歌词仍受服务和账号权限影响。
 - 在线歌曲不会自动写入椒盐本地曲库；缓存不是曲库导入。
 - 网易云接口、风控、账号权限或资源下架可能导致运行时空态、错误或授权回退。
 
@@ -67,7 +69,7 @@
 
 - `glass`（Android 12 / API 31+）是现代设备版本，使用 Glasmio 0.1.7 公开的低层渲染 API。Android 13 / API 33+ 启用真实 AGSL 折射及模糊，Android 12 仅可模糊。关闭玻璃开关、软件渲染或宽屏导航时不会加载活动折射层。减动画设置会停止选中动画，不撤销用户明确选择的材质。
 - `legacy`（Android 7 / API 24+，版本名后缀 `-compat`）保留同样的图标布局、操作及数据，只使用清晰的不透明背景，完全不依赖 API31+ 的 Glasmio 类。它不是液态折射。
-- 两个产品的 applicationId 相同，版本码均 26；不能并排安装，使用**同一原签名**后可覆盖更新并保留数据。主推荐现代设备安装 glass，旧设备安装 legacy。
+- 两个产品的 applicationId 相同，版本码均 27；不能并排安装，使用**同一原签名**后可覆盖更新并保留数据。主推荐现代设备安装 glass，旧设备安装 legacy。
 
 直接构建与运行两者的测试：
 
@@ -90,7 +92,7 @@ pwsh -ExecutionPolicy Bypass -File .\build.ps1 -Flavor legacy
 ```
 
 签名脚本应沿用现有盐桥 keystore，最终文件名分别为
-`SaltNeteaseHook-1.0.0-beta.15-test.6.apk` 与 `SaltNeteaseHook-1.0.0-beta.15-test.6-compat.apk`，
+`SaltNeteaseHook-1.0.0-beta.15.apk` 与 `SaltNeteaseHook-1.0.0-beta.15-compat.apk`，
 以及对应 `-debug.apk`；签名前仍须核对原证书。
 
 ## 源码结构
@@ -106,9 +108,9 @@ pwsh -ExecutionPolicy Bypass -File .\build.ps1 -Flavor legacy
 
 ## 验证
 
-- 应用 JVM：98 项通过。
+- 应用 JVM：玻璃版 392 项、兼容版 392 项通过。
 - 网络 JVM：32 项通过。
-- 合计：130 项通过。
+- 合计：874 项通过，零失败。
 - 详细阶段见 [DEVELOPMENT_PROGRESS.md](DEVELOPMENT_PROGRESS.md)，交接见 [HANDOFF.md](HANDOFF.md)，真机待办见 [DEVICE_TEST_PLAN.md](DEVICE_TEST_PLAN.md)。
 - 历史构建的验收记录见 [BETA_VERIFICATION.md](BETA_VERIFICATION.md)。
 

@@ -17,22 +17,26 @@ import java.lang.reflect.Method;
 import java.lang.reflect.Proxy;
 import java.security.MessageDigest;
 import java.util.HashSet;
+import java.util.WeakHashMap;
 import java.util.Set;
 
 import de.robv.android.xposed.XC_MethodHook;
 import de.robv.android.xposed.XposedBridge;
 import local.salt.netease.handoff.HandoffContract;
+import local.salt.netease.HostUi;
 
 import static local.salt.netease.host.SidebarAbiReflection.requireField;
 import static local.salt.netease.host.SidebarAbiReflection.requireMethod;
 
 /**
- * Opt-in, exact-APK research path. Never replaces a native row; never hides the floating
- * entry. Only the first entirely new, qualifying composition can acquire a new keyed
+ * Exact-APK native entry. Never replaces a native row; only a completed sequence
+ * with a live Activity callback hides the fallback. Only a new qualifying composition acquires a keyed
  * group. Remember that group for replays/skip/restart semantics until the process exits.
  */
 public final class HostSidebarNativeExperiment {
     private static final long VERSION = 2026122401L;
+    // Post-update provider cold start measured ~1.24s. No repeated wait; a deadline keeps fallback safe.
+    private static final long BEFORE_CONTENT_BUDGET_MS = 1600L;
     private static final String EXACT_APK_SHA256 =
             "c2353bb3ba39495aaa7061607b12a314a5885e73a715fccde1af60d059566a46";
     private static final String SCOPE_TOKEN = "local.salt.netease.sidebar.native.scope";
@@ -50,6 +54,23 @@ public final class HostSidebarNativeExperiment {
     private static boolean rendering;
     private static boolean failed;
     private static boolean nativeInstalled;
+    private static final SidebarEntryVisibility<Activity> VISIBILITY = new SidebarEntryVisibility<>();
+    private static final WeakHashMap<Object, WeakReference<Activity>> CALLBACK_OWNERS = new WeakHashMap<>();
+
+    public static boolean hasConfirmedEntry(Activity activity) {
+        return mainThread() && nativeInstalled && !failed && usable(activity)
+                && VISIBILITY.isConfirmed(activity);
+    }
+
+    private static void refreshEntry(Activity activity) {
+        if (activity != null) MAIN.post(() -> HostUi.refreshFloatingEntry(activity));
+    }
+
+    private static void failEntry() {
+        failed = true;
+        VISIBILITY.reset();
+        refreshEntry(active.get());
+    }
 
     /** Called only by the independent, read-only observer. Logs fixed enums only.
      * Before-install reports prove the native hook could have missed a parent body;
@@ -89,54 +110,62 @@ public final class HostSidebarNativeExperiment {
             @Override public void onActivityPaused(Activity a) {}
             @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
             @Override public void onActivityStopped(Activity a) { onStopped(a); }
-            @Override public void onActivityDestroyed(Activity a) { onStopped(a); }
+            @Override public void onActivityDestroyed(Activity a) { VISIBILITY.clear(a); onStopped(a); }
         });
         Thread worker = new Thread(() -> {
-            Bundle config;
             try {
-                config = HostOptionRead.read(() -> app.getContentResolver().call(
-                        Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
-                        NativeSidebarPreferences.READ_METHOD, null, null),
-                        () -> MAIN.post(() -> logOnce("CONFIG_RETRY")));
-                if (config == null || !config.containsKey(NativeSidebarPreferences.REQUESTED_KEY)) {
-                    MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:NO_RESULT"));
+                Bundle config;
+                try {
+                    config = HostOptionRead.read(() -> app.getContentResolver().call(
+                            Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
+                            NativeSidebarPreferences.READ_METHOD, null, null),
+                            () -> MAIN.post(() -> logOnce("CONFIG_RETRY")));
+                    if (config == null || !config.containsKey(NativeSidebarPreferences.REQUESTED_KEY)) {
+                        MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:NO_RESULT"));
+                        return;
+                    }
+                    if (!config.getBoolean(NativeSidebarPreferences.REQUESTED_KEY, false)) {
+                        MAIN.post(() -> logOnce("DISABLED"));
+                        return;
+                    }
+                } catch (Throwable error) {
+                    if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+                    MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:" + error.getClass().getSimpleName()));
                     return;
                 }
-                if (!config.getBoolean(NativeSidebarPreferences.REQUESTED_KEY, false)) {
-                    MAIN.post(() -> logOnce("DISABLED"));
-                    return;
+                try {
+                    if ((splits != null && splits.length > 0) || !EXACT_APK_SHA256.equals(sha256(apk))) {
+                        MAIN.post(() -> logOnce("APK_MISMATCH"));
+                        return;
+                    }
+                    STARTUP.verified(() -> install(app, loader), MAIN::post);
+                } catch (Throwable error) {
+                    MAIN.post(() -> logOnce("APK_UNAVAILABLE:" + error.getClass().getSimpleName()));
                 }
-            } catch (Throwable error) {
-                if (error instanceof InterruptedException) Thread.currentThread().interrupt();
-                MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:" + error.getClass().getSimpleName()));
-                return;
-            }
-            try {
-                if ((splits != null && splits.length > 0) || !EXACT_APK_SHA256.equals(sha256(apk))) {
-                    MAIN.post(() -> logOnce("APK_MISMATCH"));
-                    return;
-                }
-                STARTUP.verified(() -> install(app, loader), MAIN::post);
-            } catch (Throwable error) {
-                MAIN.post(() -> logOnce("APK_UNAVAILABLE:" + error.getClass().getSimpleName()));
+            } finally {
+                STARTUP.unavailable();
             }
         }, "SaltNeteaseSidebarVerify");
         worker.start();
         attempted = true;
     }
 
-    /** Only drain an already verified result here. Never wait for Binder or disk. */
+    /** Before initial content, the only wait is bounded worker completion, not Binder or disk. */
     public static void beforeCreate(Activity activity, SaltHostContract contract) {
         if (!mainThread() || contract != SaltHostContract.forVersion(VERSION)) return;
+        active = new WeakReference<>(activity);
         logOnce("BEFORE_ACTIVITY_CREATE");
         prepare(activity.getApplication(), contract);
-        STARTUP.onMainActivity();
+        if (!STARTUP.beforeContent(BEFORE_CONTENT_BUDGET_MS)) {
+            logOnce("STARTUP_VERIFY_DEADLINE_FALLBACK");
+        }
     }
 
     public static void onStarted(Activity activity) {
         if (!mainThread()) return;
         active = new WeakReference<>(activity);
         if (attempted) STARTUP.onMainActivity();
+        refreshEntry(activity);
     }
 
     public static void onStopped(Activity activity) {
@@ -240,9 +269,10 @@ public final class HostSidebarNativeExperiment {
                         if (fresh && !GUARD.commitInitial(scope, action)) {
                             throw new IllegalStateException("Native group commit rejected");
                         }
+                        if (fresh) CALLBACK_OWNERS.put(action, new WeakReference<>(currentActivity));
                         logOnce(fresh ? "ROW_CALL_INSERTED" : "ROW_CALL_REPLAYED");
                     } catch (Throwable error) {
-                        failed = true;
+                        failEntry();
                         Throwable cause = error instanceof InvocationTargetException
                                 && error.getCause() != null ? error.getCause() : error;
                         logOnce("ROW_ABORTED:" + cause.getClass().getSimpleName());
@@ -271,7 +301,7 @@ public final class HostSidebarNativeExperiment {
                         SCOPES.set(token);
                         param.setObjectExtra(SCOPE_TOKEN, token);
                     } catch (Throwable error) {
-                        failed = true;
+                        failEntry();
                         SCOPES.remove();
                         logOnce("PARENT_ABORTED:" + error.getClass().getSimpleName());
                     }
@@ -284,18 +314,29 @@ public final class HostSidebarNativeExperiment {
                     SidebarInsertionGuard.Scope<Object> token = (SidebarInsertionGuard.Scope<Object>) value;
                     if (SCOPES.get() != token) {
                         SCOPES.remove();
-                        failed = true;
+                        failEntry();
                         logOnce("PARENT_SCOPE_MISMATCH");
                         return;
                     }
                     if (token.previous == null) SCOPES.remove(); else SCOPES.set(token.previous);
                     if (GUARD.complete(token, !param.hasThrowable())) {
                         logOnce(token.mounted() ? "NATIVE_SEQUENCE_COMPLETE" : "ORIGINAL_SEQUENCE_ONLY");
+                        Activity owner = active.get();
+                        WeakReference<Activity> mounted = token.mounted()
+                                ? CALLBACK_OWNERS.get(token.mountedCallback()) : null;
+                        if (usable(owner) && mounted != null && mounted.get() == owner) {
+                            VISIBILITY.confirm(owner);
+                        } else {
+                            VISIBILITY.clear(owner);
+                        }
+                        refreshEntry(owner);
                     }
                     else if (token.target && token.position != 0) {
+                        VISIBILITY.clear(active.get());
+                        refreshEntry(active.get());
                         logOnce("NATIVE_SEQUENCE_INCOMPLETE");
                         if (!param.hasThrowable() && token.mounted()) {
-                            failed = true;
+                            failEntry();
                             param.setThrowable(new IllegalStateException("Native sidebar sequence did not finish"));
                         }
                     }
@@ -316,7 +357,7 @@ public final class HostSidebarNativeExperiment {
 
     private static void failBeforeMutation(XC_MethodHook.MethodHookParam param,
                                            SidebarInsertionGuard.Scope<Object> scope, String reason) {
-        failed = true;
+        failEntry();
         logOnce(reason);
         // A previously mounted group must not disappear silently on a replay.
         if (scope.mounted()) {
@@ -339,6 +380,8 @@ public final class HostSidebarNativeExperiment {
                             a.startActivity(new Intent().setClassName(HandoffContract.MODULE_PACKAGE,
                                     "local.salt.netease.ui.BridgeActivity"));
                         } catch (RuntimeException error) {
+                            VISIBILITY.openFailed(a);
+                            refreshEntry(a);
                             logOnce("OPEN_FAILED:" + error.getClass().getSimpleName());
                             Toast.makeText(a, "无法打开网易云桥界面，请使用浮动入口", Toast.LENGTH_SHORT).show();
                         }

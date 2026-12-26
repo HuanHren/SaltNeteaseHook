@@ -43,6 +43,7 @@ final class SidebarInsertionGuard<T> {
         int position;
         boolean mismatch;
         boolean initialCommitted;
+        T initialCallback;
         boolean activationGranted;
 
         Scope(Scope<T> previous, Object composer, long parentKey, boolean initiallyInserting,
@@ -57,6 +58,7 @@ final class SidebarInsertionGuard<T> {
 
         T replayCallback() { return existing == null ? null : existing.callback; }
         boolean mounted() { return initialCommitted || existing != null; }
+        T mountedCallback() { return initialCommitted ? initialCallback : replayCallback(); }
     }
 
     private static final class Mount<T> {
@@ -126,6 +128,7 @@ final class SidebarInsertionGuard<T> {
         if (find(scope.composer, scope.parentKey) != null || mounts.size() >= 32) return false;
         mounts.add(new Mount<>(scope.composer, scope.parentKey, callback));
         scope.initialCommitted = true;
+        scope.initialCallback = callback;
         return true;
     }
 

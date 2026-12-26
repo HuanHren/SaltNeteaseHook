@@ -43,13 +43,14 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 import de.robv.android.xposed.XposedBridge;
+import local.salt.netease.host.HostSidebarNativeExperiment;
 import local.salt.netease.model.Account;
 import local.salt.netease.model.PlaylistBrief;
 import local.salt.netease.model.Song;
 import local.salt.netease.net.NeteaseApi;
 
 /** Native Android UI injected without replacing Salt Player's Compose hierarchy. */
-final class HostUi {
+public final class HostUi {
     private int RED;
     private int TEXT;
     private int MUTED;
@@ -68,6 +69,17 @@ final class HostUi {
     static void detach(Activity activity) {
         if (instance != null) {
             instance.detachUi(activity);
+        }
+    }
+
+    public static void refreshFloatingEntry(Activity activity) {
+        if (instance == null || instance.activity != activity || instance.entry == null) return;
+        boolean hidden = HostSidebarNativeExperiment.hasConfirmedEntry(activity);
+        int visibility = hidden ? View.GONE : View.VISIBLE;
+        if (instance.entry.getVisibility() != visibility) {
+            instance.entry.setVisibility(visibility);
+            XposedBridge.log("SaltNeteaseHook: SIDEBAR_NATIVE state="
+                    + (hidden ? "FLOATING_HIDDEN_CONFIRMED" : "FLOATING_RESTORED"));
         }
     }
 
@@ -131,6 +143,7 @@ final class HostUi {
 
     private void attachUi(Activity newActivity) {
         if (activity == newActivity && entry != null && entry.getParent() != null) {
+            refreshFloatingEntry(newActivity);
             entry.bringToFront();
             return;
         }
@@ -219,6 +232,7 @@ final class HostUi {
             }
         });
         ((FrameLayout) content).addView(entry);
+        refreshFloatingEntry(newActivity);
         entry.bringToFront();
     }
 

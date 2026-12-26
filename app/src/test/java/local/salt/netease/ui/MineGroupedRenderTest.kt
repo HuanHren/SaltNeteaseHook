@@ -25,6 +25,30 @@ import org.robolectric.annotation.Config
 class MineGroupedRenderTest {
     @get:Rule val compose = createComposeRule()
 
+    @Test fun playbackStabilityAndAdvancedDiagnosticsAreSeparateAndPauseRequiresConsent() {
+        val context = org.robolectric.RuntimeEnvironment.getApplication()
+        local.salt.netease.host.OutputProtectionPreferences.setRequested(context, false)
+        compose.setContent { BridgeApp(PreviewBridgeRepository(), darkTheme = false) }
+        compose.onNodeWithText("我的").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("连接与诊断"))
+        compose.onNodeWithText("连接与诊断").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("自适应预缓冲"))
+        compose.onNodeWithText("自适应预缓冲").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("持续无输出时暂停（实验）"))
+        compose.onNodeWithText("持续无输出时暂停（实验）").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("启用播放输出保护？").assertExists()
+        compose.onNodeWithText("取消").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("启用播放输出保护？").assertDoesNotExist()
+        org.junit.Assert.assertFalse(local.salt.netease.host.OutputProtectionPreferences.requested(context))
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("播放文件诊断（限时）"))
+        compose.onNodeWithText("播放文件诊断（限时）").assertIsDisplayed()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("原生侧栏入口（13.1.0）"))
+        compose.onNodeWithText("原生侧栏入口（13.1.0）").assertIsDisplayed()
+    }
+
     @Test fun cachePageDistinguishesSystemTotalFromEmptyAuthorizedAudio() {
         val fake = PreviewBridgeRepository()
         val snapshot = ManagedCacheStatus(ManagedCacheDirectory.Location.INTERNAL,
