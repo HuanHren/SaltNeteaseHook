@@ -33,3 +33,7 @@
 | legacy | 2778119 | 1220cf653d751a98f9ef5b737d26bb6c12add1cdad45eac343e6015fce95f82b |
 
 实际测试下一步：用户确认后原签名覆盖安装并按同样后台切换方式复验。观察宿主周期性 controllerPlaying/outputActive/buffering 及进程、AudioTrack 帧和欠载，不通过下载、录制或复现音乐来测试。
+
+## 同签名覆盖装机
+
+用户明确批准覆盖安装并重启椒盐。小米 23127PN0CC 从 versionCode 25 升至 26，实际已安装 APK 同原证书，hash 0ca90671542c97573a852a0b5d37be447da38778ba7caaf9148630c9254b0ef5，首次安装时间保持不变。椒盐进程已按授权停止并重新启动。未主动请求音乐或清除数据；等待用户自行播放后执行相同切后台复验。
