@@ -18,7 +18,7 @@ import local.salt.netease.handoff.RemoteHostAdapter;
 import local.salt.netease.model.Song;
 import local.salt.netease.playback.*;
 
-/** Test APK only. Run offline with user consent to replace Salt's queue.
+/** Test APK only. Use a synthetic transport with user consent to replace Salt's queue.
  * Never package in the bridge, never consult the user's account or request real media. */
 public final class HostFixture extends Instrumentation {
     static final String TAG = "SaltFixture";
