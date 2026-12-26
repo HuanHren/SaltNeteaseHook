@@ -16,11 +16,14 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.navigationBars
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.displayCutout
+import androidx.compose.foundation.layout.systemBars
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -118,7 +121,6 @@ fun BridgeScaffold(
     LaunchedEffect(Unit) {
         search.onQueryChange(initialQuery.ifBlank { restoredQuery })
         if (initialQuery.isNotBlank()) {
-            android.util.Log.i("SaltNeteaseBridge", "submit initial query=$initialQuery")
             when (initialDetail) {
                 "artist" -> search.onTypeChange(SearchType.Artist)
                 "album" -> search.onTypeChange(SearchType.Album)
@@ -149,14 +151,6 @@ fun BridgeScaffold(
             "artist" -> artistId = result.artists.firstOrNull()?.id
             "album" -> albumId = result.albums.firstOrNull()?.id
         }
-    }
-    LaunchedEffect(searchState.loading, searchState.error, searchState.result) {
-        android.util.Log.i(
-            "SaltNeteaseBridge",
-            "search state query=${searchState.query} loading=${searchState.loading} " +
-                "songs=${searchState.result?.songs?.size} artists=${searchState.result?.artists?.size} " +
-                "albums=${searchState.result?.albums?.size} error=${searchState.error}",
-        )
     }
     LaunchedEffect(initialSheet, searchState.result?.songs) {
         if (initialSheetOpened) return@LaunchedEffect
@@ -189,19 +183,21 @@ fun BridgeScaffold(
         }
     }
     SharedTransitionLayout {
-        BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+        // Measure the page, rail, mini player and optical row inside the same
+        // safe area, including side navigation and cutouts after rotation.
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()
+            .windowInsetsPadding(WindowInsets.systemBars.union(WindowInsets.displayCutout))) {
             val wide = maxWidth >= 600.dp
             val density = LocalDensity.current
             val material = rememberNavigationMaterial(enabled = mineState.glassEnabled, wide = wide)
-            val navGeometry = navBarGeometry((maxWidth - 32.dp).coerceAtLeast(1.dp), density)
-            val systemBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
-            val playerBottom = if (wide) 16.dp else navGeometry.height + 24.dp
+            val navGeometry = navBarGeometry(maxWidth - NavigationEdgeInset * 2, density)
+            val playerBottom = if (wide) 16.dp else navGeometry.playerBottomInset(material.opticalLens != null)
             var measuredPlayerHeight by remember { mutableIntStateOf(0) }
             val playerVisible = libraryState.handoff.stage != local.salt.netease.playback.PlaybackState.IDLE
             val playerHeight = if (playerVisible) with(density) { measuredPlayerHeight.toDp() }
                 .coerceAtLeast(64.dp) else 0.dp
-            val navBottom = if (wide) 0.dp else navGeometry.height + 16.dp
-            val footerInset = systemBottom + maxOf(navBottom,
+            val navBottom = if (wide) 0.dp else navGeometry.height + NavigationEdgeInset
+            val footerInset = maxOf(navBottom,
                 if (playerVisible) playerBottom + playerHeight else 0.dp) + 12.dp
             Box(
                 modifier = Modifier
@@ -387,7 +383,6 @@ fun BridgeScaffold(
                     reduceMotion = reduceMotion,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
                         .padding(start = 16.dp, end = 16.dp, bottom = playerBottom)
                         .onSizeChanged { measuredPlayerHeight = it.height },
                 )
@@ -416,8 +411,7 @@ fun BridgeScaffold(
                     reduceMotion = mineState.reduceMotion,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(16.dp),
+                        .padding(NavigationEdgeInset),
                 )
             }
         }
@@ -513,6 +507,7 @@ private fun WideNavigationRail(
             .width(84.dp)
             .background(SaltTheme.colors.background)
             .selectableGroup()
+            .verticalScroll(rememberScrollState())
             .padding(vertical = 24.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {

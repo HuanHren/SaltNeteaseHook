@@ -44,6 +44,60 @@ class LiquidBottomBarTest {
     val composeRule = createComposeRule()
 
     @Test
+    fun sameFrameCancelledDragReturnsOpticalLensToSelectedTab() {
+        val selected = Destination.Search
+        composeRule.setContent {
+            BridgeTheme(darkTheme = true) {
+                LiquidBottomBar(selected, { error("Cancelled gesture must not commit") },
+                    plainNavigationMaterial().copy(
+                        mode = NavigationMaterialMode.Refraction, opticalLens = { Modifier },
+                    ), reduceMotion = false)
+            }
+        }
+        val lens = composeRule.onNodeWithTag("navigation-optical-lens", useUnmergedTree = true)
+        val start = lens.getUnclippedBoundsInRoot()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("liquid-nav", useUnmergedTree = true).performTouchInput {
+            down(center)
+            moveBy(Offset(100.dp.toPx(), 0f))
+            cancel()
+        }
+        composeRule.mainClock.advanceTimeBy(1200)
+        val end = lens.getUnclippedBoundsInRoot()
+        assertTrue("After cancelling, expected $start, got $end",
+            kotlin.math.abs((start.left - end.left).value) <= 1f)
+    }
+
+    @Test
+    fun fastTapProducesOneOpticalPulseWithoutDelayingSelection() {
+        var selected by mutableStateOf(Destination.Discover)
+        var count = 0
+        composeRule.setContent {
+            BridgeTheme(darkTheme = false) {
+                LiquidBottomBar(selected, { selected = it; count++ },
+                    plainNavigationMaterial().copy(
+                        mode = NavigationMaterialMode.Refraction, opticalLens = { Modifier },
+                    ), reduceMotion = false)
+            }
+        }
+        val lens = composeRule.onNodeWithTag("navigation-optical-lens", useUnmergedTree = true)
+        val start = lens.getUnclippedBoundsInRoot()
+        composeRule.mainClock.autoAdvance = false
+        composeRule.onNodeWithTag("nav-tab-Mine", useUnmergedTree = true).performTouchInput {
+            down(center)
+            up()
+        }
+        assertEquals(Destination.Mine, selected)
+        composeRule.mainClock.advanceTimeBy(96)
+        val raised = lens.getUnclippedBoundsInRoot()
+        assertTrue("A fast tap should still magnify the row", raised.top < start.top - 1.dp)
+        composeRule.mainClock.advanceTimeBy(1200)
+        val end = lens.getUnclippedBoundsInRoot()
+        assertTrue(kotlin.math.abs((start.top - end.top).value) <= 1f)
+        assertEquals(1, count)
+    }
+
+    @Test
     fun opticalLensLiftsPastBarOnPressThenRestoresOnCancel() {
         var selected by mutableStateOf(Destination.Discover)
         var selections = 0

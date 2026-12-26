@@ -7,13 +7,16 @@ import androidx.compose.ui.test.onFirst
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import local.salt.netease.ui.data.PreviewBridgeRepository
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
+import org.robolectric.shadows.ShadowLog
 
 /** Robolectric verifies navigation and semantics; Paparazzi owns actual screenshot evidence. */
 @RunWith(RobolectricTestRunner::class)
@@ -21,6 +24,23 @@ import org.robolectric.annotation.Config
 class PreviewRenderTest {
     @get:Rule
     val composeRule = createComposeRule()
+
+    @Test
+    fun initialSearchTermNeverAppearsInBridgeDiagnostics() {
+        val privateQuery = "synthetic-private-query"
+        composeRule.setContent { BridgeApp(PreviewBridgeRepository(), initialQuery = privateQuery) }
+        composeRule.waitForIdle()
+        assertFalse(ShadowLog.getLogsForTag("SaltNeteaseBridge").any { it.msg.contains(privateQuery) })
+    }
+
+    @Test
+    @Config(sdk = [34], qualifiers = "w760dp-h280dp-land")
+    fun shortLandscapeRailLetsUserReachLastDestination() {
+        composeRule.setContent { BridgeApp(PreviewBridgeRepository(), darkTheme = true) }
+        composeRule.onNodeWithTag("liquid-nav").assertDoesNotExist()
+        composeRule.onNodeWithText("我的").performScrollTo().assertIsDisplayed().performClick()
+        composeRule.onNodeWithText("账号登录").assertExists()
+    }
 
     @Test
     fun discoverNavigationAndSemanticsAreVisible() {

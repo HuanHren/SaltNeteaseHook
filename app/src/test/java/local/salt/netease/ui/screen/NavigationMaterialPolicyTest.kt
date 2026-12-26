@@ -63,6 +63,9 @@ class NavigationMaterialPolicyTest {
         val largeLens = navigationLensBounds(large, 1.15f, -8f)
         assertTrue(largeLens.height <= large.height + 30.dp)
         assertTrue(largeLens.width <= large.itemWidth + 30.dp)
+        val raisedTopFromBottom = 16.dp + (large.height + largeLens.height) / 2
+        assertTrue(large.playerBottomInset(optical = true) >= raisedTopFromBottom + 4.dp)
+        assertEquals(large.height + 24.dp, large.playerBottomInset(optical = false))
     }
 
     @Test fun measuredCellsAdaptToFontSizeWithoutChangingRelativeWidth() {

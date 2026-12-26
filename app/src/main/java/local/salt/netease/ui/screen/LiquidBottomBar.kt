@@ -39,6 +39,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
@@ -61,11 +62,14 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.moriafly.salt.ui.SaltTheme
+import kotlinx.coroutines.delay
 import local.salt.netease.ui.model.Destination
 import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 internal val NavigationMaxWidth = 420.dp
+internal val NavigationEdgeInset = 16.dp
+private val lensOverhang = 15.dp
 private val iconSize = 24.dp
 private val labelGap = 4.dp
 private val labelLineHeight = 16.sp
@@ -95,6 +99,11 @@ internal fun navBarGeometry(availableWidth: Dp, density: Density): NavBarGeometr
 
 internal data class NavigationLensBounds(val width: Dp, val height: Dp)
 
+internal fun NavBarGeometry.playerBottomInset(optical: Boolean): Dp {
+    val clearance = if (optical) lensOverhang + 5.dp else 8.dp
+    return height + NavigationEdgeInset + clearance
+}
+
 internal fun navigationLensBounds(geometry: NavBarGeometry, pressure: Float, speed: Float): NavigationLensBounds {
     val lift = 1f + (78f / 56f - 1f) * pressure.coerceIn(0f, 1.15f)
     val tension = speed.coerceIn(-8f, 8f)
@@ -103,8 +112,8 @@ internal fun navigationLensBounds(geometry: NavBarGeometry, pressure: Float, spe
     // The footer has 16.dp of external clearance. Keep the lens on screen,
     // even at the first/last tab and with large-font navigation geometry.
     return NavigationLensBounds(
-        (geometry.itemWidth * x).coerceIn(1.dp, geometry.itemWidth + 30.dp),
-        ((geometry.height - 8.dp) * y).coerceIn(1.dp, geometry.height + 30.dp),
+        (geometry.itemWidth * x).coerceIn(1.dp, geometry.itemWidth + lensOverhang * 2),
+        ((geometry.height - 8.dp) * y).coerceIn(1.dp, geometry.height + lensOverhang * 2),
     )
 }
 
@@ -132,13 +141,24 @@ internal fun LiquidBottomBar(
 ) {
     var position by remember { mutableFloatStateOf(selected.ordinal.toFloat()) }
     var dragging by remember { mutableStateOf(false) }
+    var dragRelease by remember { mutableIntStateOf(0) }
+    var tapPulse by remember { mutableIntStateOf(0) }
     var speed by remember { mutableFloatStateOf(0f) }
     val interactions = remember { Destination.entries.map { MutableInteractionSource() } }
     val pressedIndex = interactions.map { it.collectIsPressedAsState().value }.indexOf(true)
     val optical = material.opticalLens != null
     val preview = if (optical && pressedIndex >= 0) pressedIndex else selected.ordinal
+    // Press and release may both arrive before the next frame. Keep the
+    // optical response visible without delaying or duplicating the click.
+    LaunchedEffect(tapPulse) {
+        if (tapPulse > 0) {
+            delay(100)
+            tapPulse = 0
+        }
+    }
     val pressure by animateFloatAsState(
-        targetValue = if (optical && (pressedIndex >= 0 || dragging) && !reduceMotion) 1f else 0f,
+        targetValue = if (optical && !reduceMotion &&
+            (pressedIndex >= 0 || dragging || tapPulse > 0)) 1f else 0f,
         animationSpec = if (reduceMotion) snap() else spring(dampingRatio = .6f, stiffness = 250f),
         label = "navigation-optical-lift",
     )
@@ -149,13 +169,22 @@ internal fun LiquidBottomBar(
     )
     val currentOnSelect by rememberUpdatedState(onSelect)
     val lastIndex = Destination.entries.lastIndex
-    LaunchedEffect(preview, dragging, reduceMotion) {
+    // On a cancelled same-frame swipe, neither dragging nor preview may
+    // change between compositions. Always restart tracking on release.
+    fun finishDrag() {
+        dragging = false
+        speed = 0f
+        dragRelease++
+    }
+    LaunchedEffect(preview, dragging, dragRelease, reduceMotion) {
         if (!dragging) {
             if (reduceMotion) {
                 position = preview.toFloat()
             } else {
                 animate(position, preview.toFloat(), animationSpec =
-                    spring(dampingRatio = 0.74f, stiffness = 380f)) { value, _ -> position = value }
+                    spring(dampingRatio = 0.74f, stiffness = 380f)) { value, _ ->
+                    position = value.coerceIn(0f, lastIndex.toFloat())
+                }
             }
         }
     }
@@ -197,11 +226,10 @@ internal fun LiquidBottomBar(
                         },
                         onDragEnd = {
                             val target = Destination.entries[position.roundToInt().coerceIn(0, lastIndex)]
-                            dragging = false
-                            speed = 0f
+                            finishDrag()
                             currentOnSelect(target)
                         },
-                        onDragCancel = { dragging = false; speed = 0f },
+                        onDragCancel = { finishDrag() },
                         onHorizontalDrag = { change, _ ->
                             position = indexAt(change.position.x)
                             val elapsed = (change.uptimeMillis - change.previousUptimeMillis).coerceAtLeast(1L)
@@ -252,7 +280,10 @@ internal fun LiquidBottomBar(
                                 interactionSource = interactionSource,
                                 indication = null,
                                 role = Role.Tab,
-                                onClick = { currentOnSelect(item) },
+                                onClick = {
+                                    if (optical && !reduceMotion && pressure < .1f) tapPulse++
+                                    currentOnSelect(item)
+                                },
                             ),
                     ) {
                         if (feedbackOpacity > .001f) {
