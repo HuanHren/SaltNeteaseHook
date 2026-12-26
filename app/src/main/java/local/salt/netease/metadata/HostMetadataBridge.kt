@@ -12,6 +12,7 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import local.salt.netease.ncmapi.NeteaseClient
@@ -31,6 +32,7 @@ object HostMetadataBridge {
     const val MAX_ART_SOURCE_BYTES = 8 * 1024 * 1024
     // Applies to the entire Binder/host decoder wait, including sparse detail resolution.
     const val MAX_ART_WAIT_MS = 2200L
+    private const val MAX_LYRIC_WAIT_MS = 6500L
     private val artworkExecutor = ThreadPoolExecutor(
         2, 2, 15L, TimeUnit.SECONDS, ArrayBlockingQueue(1),
         { task -> Thread(task, "SaltBridgeArtwork").apply { isDaemon = true } },
@@ -45,12 +47,18 @@ object HostMetadataBridge {
         val startedNanos = System.nanoTime()
     }
 
+    private class LyricFlight {
+        val result = CompletableFuture<ByteArray?>()
+        val job = Job()
+        var waiters = 0
+    }
+
     private class Active(val snapshot: QueueSnapshot, val account: SessionInfo,
         val prewarmTransport: ((URI) -> ArtworkResult)?) {
         var currentEntry = snapshot.entries[snapshot.startIndex].entryId
         var entryRevision = 0L
         val cache = mutableMapOf<String, ByteArray>()
-        val loading = mutableSetOf<String>()
+        var lyricFlight: LyricFlight? = null
         val retryAfter = mutableMapOf<String, Long>()
         var artworkFlight: ArtworkFlight? = null
     }
@@ -69,7 +77,7 @@ object HostMetadataBridge {
         val account = client?.session?.state?.value
         if (active?.snapshot?.requestId == snapshot.requestId &&
             active?.snapshot?.queueId == snapshot.queueId && active?.account == account) return
-        active?.let(::cancelArtwork)
+        active?.let(::cancelMetadata)
         active = if (account != null && snapshot.sessionEpoch == account.generation &&
             account.loggedIn == (account.accountId != null)) Active(snapshot, account, artworkTransport) else null
         active?.let(::prewarmCurrentArtwork)
@@ -82,15 +90,14 @@ object HostMetadataBridge {
             state.currentEntry = entryId
             state.entryRevision++
             state.cache.clear()
-            state.loading.clear()
             state.retryAfter.clear()
-            cancelArtwork(state)
+            cancelMetadata(state)
             prewarmCurrentArtwork(state)
         }
     }
 
     @JvmStatic @Synchronized fun clear() {
-        active?.let(::cancelArtwork)
+        active?.let(::cancelMetadata)
         active = null
     }
 
@@ -100,7 +107,12 @@ object HostMetadataBridge {
 
     /** Caller holds the bridge monitor. Queued work is removed; a running socket may
      * not be interruptible, so its existing finite deadline and stale-result checks remain. */
-    private fun cancelArtwork(state: Active) {
+    private fun cancelMetadata(state: Active) {
+        state.lyricFlight?.let { lookup ->
+            state.lyricFlight = null
+            lookup.result.complete(null)
+            lookup.job.cancel()
+        }
         val flight = state.artworkFlight ?: return
         state.artworkFlight = null
         flight.result.complete(null)
@@ -217,6 +229,8 @@ object HostMetadataBridge {
         val song: local.salt.netease.model.Song
         val revision: Long
         var artworkFlight: ArtworkFlight? = null
+        var lyricFlight: LyricFlight? = null
+        var ownsLyric = false
         synchronized(this) {
             state = active ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
             api = client ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
@@ -252,8 +266,16 @@ object HostMetadataBridge {
             if (kind == "art") {
                 artworkFlight = startArtwork(state, api, entry.song, id, revision, artworkTransport)
             } else {
-                if (kind in state.loading) return null
-                state.loading.add(kind)
+                val existing = state.lyricFlight
+                lyricFlight = if (existing == null) {
+                    ownsLyric = true
+                    LyricFlight().also { state.lyricFlight = it }
+                } else {
+                    // Keep Binder threads available for audio and queue operations.
+                    if (existing.waiters >= 2) return null
+                    existing.waiters++
+                    existing
+                }
             }
         }
         fun stillCurrent(): Boolean = synchronized(this) {
@@ -277,18 +299,41 @@ object HostMetadataBridge {
                 Bundle().apply { putByteArray("bytes", it.copyOf()) }
             }
         }
+        val lookup = lyricFlight ?: return null
+        if (!ownsLyric) {
+            val shared = try {
+                val remaining = TimeUnit.MILLISECONDS.toNanos(MAX_LYRIC_WAIT_MS) -
+                    (System.nanoTime() - startedNanos)
+                lookup.result.get(maxOf(0L, remaining), TimeUnit.NANOSECONDS)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                null
+            } catch (_: Exception) { null }
+            finally { synchronized(this) { lookup.waiters-- } }
+            return shared?.takeIf { stillCurrent() }?.let {
+                Bundle().apply { putByteArray("bytes", it.copyOf()) }
+            }
+        }
         val bytes = try {
-            runBlocking {
-                withTimeout(6500L) {
+            runBlocking(lookup.job) {
+                withTimeout(MAX_LYRIC_WAIT_MS) {
                     val lyric = api.lyric.getForSession(song.id, state.account)
                     if (lyric.songId != song.id) null
                     else HostLyricZip.build(song.id, id, lyric.original, lyric.translated, lyric.romanized)
                 }
             }
+        } catch (_: InterruptedException) {
+            Thread.currentThread().interrupt()
+            null
         } catch (_: Exception) { null }
+        finally { lookup.job.complete() }
         synchronized(this) {
-            if (!stillCurrent()) return null
-            state.loading.remove(kind)
+            if (state.lyricFlight === lookup) state.lyricFlight = null
+            if (!stillCurrent()) {
+                lookup.result.complete(null)
+                return null
+            }
+            lookup.result.complete(bytes)
             if (bytes == null) {
                 state.retryAfter[kind] = System.nanoTime() + 20_000_000_000L
                 return null
