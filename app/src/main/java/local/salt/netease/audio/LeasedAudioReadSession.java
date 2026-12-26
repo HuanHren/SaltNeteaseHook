@@ -14,6 +14,10 @@ final class LeasedAudioReadSession implements AudioReadSession {
         this.lease = lease;
     }
 
+    RangedAudioReader ranged() {
+        return delegate instanceof RangedAudioReader ? (RangedAudioReader) delegate : null;
+    }
+
     @Override public long length(CancellationToken token) throws Exception {
         return delegate.length(token);
     }

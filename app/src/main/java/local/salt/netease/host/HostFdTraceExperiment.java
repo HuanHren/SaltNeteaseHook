@@ -16,13 +16,14 @@ import local.salt.netease.audio.FdTracePreferences;
 import local.salt.netease.audio.FdTraceSession;
 import local.salt.netease.handoff.HandoffContract;
 
-/** Exact-APK, opt-in observer only. No URI rewriting, handle retention, retries or playback mutations. */
+/** Exact APK decoder evidence. Logging is a separate opt-in, bounded experiment. */
 public final class HostFdTraceExperiment {
     private static final long VERSION = 2026122401L;
     private static final String APK_HASH = "c2353bb3ba39495aaa7061607b12a314a5885e73a715fccde1af60d059566a46";
     private static final AtomicLong sequence = new AtomicLong();
     private static final ThreadLocal<Scope> scope = new ThreadLocal<>();
     private static volatile FdTraceSession trace;
+    private static volatile HostDecoderBinding decoder;
     private static volatile Current current;
     private static final AtomicLong eventCount = new AtomicLong();
     private static volatile long deadlineMs;
@@ -39,28 +40,32 @@ public final class HostFdTraceExperiment {
         String apk = activity.getApplicationInfo().sourceDir;
         new Thread(() -> {
             try {
-                Bundle cfg = HostOptionRead.read(() -> context.getContentResolver().call(
-                        Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
-                        FdTracePreferences.READ_METHOD, null, null),
-                        () -> XposedBridge.log("SaltNetease FD_TRACE status=CONFIG_RETRY"));
+                Bundle cfg = null;
+                try {
+                    cfg = HostOptionRead.read(() -> context.getContentResolver().call(
+                            Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
+                            FdTracePreferences.READ_METHOD, null, null),
+                            () -> XposedBridge.log("SaltNetease FD_TRACE status=CONFIG_RETRY"));
+                } catch (IllegalArgumentException notReady) {
+                    // Optional trace config may be unavailable on a cold start.
+                }
                 byte[] key = cfg == null ? null : cfg.getByteArray(FdTracePreferences.KEY);
                 if (key == null || key.length != 32) {
                     XposedBridge.log("SaltNetease FD_TRACE status=" +
                             (cfg == null ? "UNAVAILABLE" : "DISABLED_OR_EXPIRED"));
-                    return;
                 }
                 if (!APK_HASH.equals(sha256(apk))) {
                     XposedBridge.log("SaltNetease FD_TRACE status=APK_MISMATCH");
                     return;
                 }
-                install(loader, new FdTraceSession(key));
+                install(context, loader, key != null && key.length == 32 ? new FdTraceSession(key) : null);
             } catch (Throwable error) {
                 XposedBridge.log("SaltNetease FD_TRACE status=UNAVAILABLE");
             }
         }, "SaltFdTraceVerification").start();
     }
 
-    private static void install(ClassLoader loader, FdTraceSession session) throws Exception {
+    private static void install(Context context, ClassLoader loader, FdTraceSession session) throws Exception {
         Class<?> ml4 = Class.forName("androidx.media3.ml4", false, loader);
         Class<?> ce6 = Class.forName("androidx.media3.ce6", false, loader);
         Class<?> cl2 = Class.forName("androidx.media3.cl2", false, loader);
@@ -74,14 +79,25 @@ public final class HostFdTraceExperiment {
         Method platformSeek = require(ml4, "\u0860", void.class, false, long.class);
         Method nativeSeek = require(ml4, "\u0861", void.class, false, long.class);
         Method reset = require(ml4, "\u078c", boolean.class, false, hf2, boolean.class, int.class, boolean.class);
+        HostDecoderBinding binding = new HostDecoderBinding(context, ml4, rk4);
         ArrayList<XC_MethodHook.Unhook> hooks = new ArrayList<>();
         try {
             hooks.add(XposedBridge.hookMethod(nativeOpen, boundary("native_open")));
             hooks.add(XposedBridge.hookMethod(platformOpen, boundary("platform_open")));
             hooks.add(XposedBridge.hookMethod(nativeStream, new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    Scope s = scope.get();
+                    if (s != null && s.capture.uri != null && !s.capture.platform) {
+                        s.capture.key = local.salt.netease.audio.ProxyIdentity.of((ParcelFileDescriptor)param.args[0]);
+                        s.capture.handle = 0;
+                    }
+                }
                 @Override protected void afterHookedMethod(MethodHookParam param) {
                     Scope active = scope.get();
-                    if (trace == null || active == null || active.alias == null) return;
+                    if (active == null || active.capture.platform) return;
+                    if (!param.hasThrowable() && param.getResult() instanceof Integer)
+                        active.capture.handle = (Integer) param.getResult();
+                    if (trace == null || active.alias == null) return;
                     Object result = param.getResult();
                     note("native_stream", active.alias, active.id, param.hasThrowable() ? "throw"
                             : result instanceof Integer && (Integer) result != 0 ? "nonzero" : "zero");
@@ -90,12 +106,19 @@ public final class HostFdTraceExperiment {
             hooks.add(XposedBridge.hookMethod(platformSeek, currentBoundary("platform_seek")));
             hooks.add(XposedBridge.hookMethod(nativeSeek, currentBoundary("native_seek")));
             hooks.add(XposedBridge.hookMethod(reset, currentBoundary("reset")));
-            // Publish only after all verified observer hooks are installed.
+            hooks.add(XposedBridge.hookMethod(require(ml4, "\u07a1", void.class, false),
+                    currentBoundary("native_clear")));
+            binding.hookPlatform(hooks, () -> {
+                Scope current = scope.get();
+                return current == null ? null : current.capture;
+            });
+            decoder = binding;
             deadlineMs = SystemClock.elapsedRealtime() + MAX_DURATION_MS;
             trace = session;
-            XposedBridge.log("SaltNetease FD_TRACE status=INSTALLED");
+            if (session != null) XposedBridge.log("SaltNetease FD_TRACE status=INSTALLED");
         } catch (Throwable failure) {
             trace = null;
+            decoder = null;
             for (XC_MethodHook.Unhook hook : hooks) {
                 try { hook.unhook(); } catch (Throwable ignored) {}
             }
@@ -107,10 +130,14 @@ public final class HostFdTraceExperiment {
         return new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
                 FdTraceSession t = trace;
-                if (t == null) return;
+                if (decoder == null) return;
                 try {
-                    String alias = param.args[1] instanceof Uri ? t.alias(param.args[1].toString()) : null;
-                    Scope s = new Scope(alias, sequence.incrementAndGet(), scope.get());
+                    Uri uri = param.args[1] instanceof Uri ? (Uri)param.args[1] : null;
+                    if (uri != null && (!"content".equals(uri.getScheme()) ||
+                            !"local.salt.netease.audio".equals(uri.getAuthority()))) uri = null;
+                    String alias = uri != null && t != null ? t.alias(uri.toString()) : null;
+                    Scope s = new Scope(alias, sequence.incrementAndGet(), scope.get(),
+                            new HostDecoderBinding.Capture(uri, "platform_open".equals(step)));
                     // Scope with null alias shadows outer invocation for non-bridge sources.
                     param.setObjectExtra(EXTRA, s);
                     scope.set(s);
@@ -121,6 +148,7 @@ public final class HostFdTraceExperiment {
                 Scope s = (Scope) param.getObjectExtra(EXTRA);
                 if (s == null) return;
                 if (s.previous == null) scope.remove(); else scope.set(s.previous);
+                if (!param.hasThrowable() && decoder != null) decoder.finish(s.capture, param.getResult());
                 if (s.alias != null) note(step, s.alias, s.id, param.hasThrowable() ? "throw" : "return");
             }
         };
@@ -129,6 +157,7 @@ public final class HostFdTraceExperiment {
     private static XC_MethodHook currentBoundary(String step) {
         return new XC_MethodHook() {
             @Override protected void beforeHookedMethod(MethodHookParam param) {
+                if (decoder != null) decoder.stop();
                 Current last = current;
                 if (trace == null || last == null) return;
                 // Last observed current source; not a particular descriptor or seek success.
@@ -151,6 +180,19 @@ public final class HostFdTraceExperiment {
         current = next;
         if (next == null && prior != null) note("current_lost", prior.alias, sequence.incrementAndGet(), "observed", prior.binding);
         if (next != null) note("current_source", next.alias, sequence.incrementAndGet(), condition, next.binding);
+    }
+
+    static void observeDecoder(local.salt.netease.playback.QueueSnapshot queue,
+                               local.salt.netease.playback.QueueEntry entry) {
+        HostDecoderBinding active = decoder;
+        if (active != null) active.observe(queue, entry);
+    }
+
+    static synchronized void confirmed(String fd, String queue, String entry) {
+        FdTraceSession session = trace;
+        Current c = current;
+        if (session == null || c == null || !c.binding.equals(session.bindingAlias(queue, entry))) return;
+        note("decoder_bound", c.alias, sequence.incrementAndGet(), "matched", c.binding + " fd=" + fd);
     }
 
     private static void note(String step, String alias, long id, String phase) {
@@ -177,7 +219,10 @@ public final class HostFdTraceExperiment {
     }
     private static final class Scope {
         final String alias; final long id; final Scope previous;
-        Scope(String alias, long id, Scope previous) { this.alias = alias; this.id = id; this.previous = previous; }
+        final HostDecoderBinding.Capture capture;
+        Scope(String alias, long id, Scope previous, HostDecoderBinding.Capture capture) {
+            this.alias = alias; this.id = id; this.previous = previous; this.capture = capture;
+        }
     }
     private static Method require(Class<?> owner, String name, Class<?> result, boolean isStatic, Class<?>... params)
             throws NoSuchMethodException {

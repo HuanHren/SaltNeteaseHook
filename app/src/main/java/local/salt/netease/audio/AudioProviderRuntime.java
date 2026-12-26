@@ -243,10 +243,12 @@ public final class AudioProviderRuntime implements AutoCloseable {
      * file still held by an active read lease. */
     public void invalidateAuthorization(String accountKey) {
         resolver.invalidateAccount(accountKey);
+        DecoderRegistry.INSTANCE.checkAccount();
     }
 
     public void invalidateAccount(String accountId) {
         resolver.invalidateAccount(accountId);
+        DecoderRegistry.INSTANCE.checkAccount();
         store.removeAccount(accountId);
     }
 

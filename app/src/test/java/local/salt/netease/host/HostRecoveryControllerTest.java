@@ -337,6 +337,56 @@ public class HostRecoveryControllerTest {
         assertEquals(0, count(PlaybackState.PAUSED));
     }
 
+    @Test public void idleCompatibilityObserverCannotRevokeAnActiveAdaptersDecoder() {
+        submitAndPublishPlaying(snapshot);
+        HostRecoveryController compatibility = new HostRecoveryController(host);
+        compatibility.onHostPlaybackChanged();
+        compatibility.onHostQueueChanged();
+        compatibility.close();
+        assertEquals(snapshot.getStartEntryId(), host.decoderEntry);
+        assertEquals(snapshot.getStartEntryId(), host.descriptorEntry);
+        controller.close();
+        assertEquals(null, host.decoderEntry);
+    }
+
+    @Test public void heartbeatRequiresLiveOutputAndNeverResubmitsAfterProcessReplacement() {
+        submitAndPublishPlaying(snapshot);
+        assertTrue(controller.renewCurrentDecoder());
+        assertEquals(snapshot.getStartEntryId(), host.decoderEntry);
+        host.controller = new Object();
+        assertFalse(controller.renewCurrentDecoder());
+        assertEquals(null, host.decoderEntry);
+        assertEquals(1, host.submissions.size());
+    }
+
+    @Test public void pausedBufferingOrSilentHostLosesDecoderLeaseWithoutFakeTransportControls() {
+        submitAndPublishPlaying(snapshot);
+        for (boolean buffering : new boolean[]{true, false}) {
+            host.publishPlayback(snapshot, true, false, buffering, 2000L);
+            controller.onHostPlaybackChanged();
+            assertEquals(null, host.decoderEntry);
+            host.publishPlaying(snapshot);
+            controller.onHostPlaybackChanged();
+            assertEquals(snapshot.getStartEntryId(), host.decoderEntry);
+        }
+        host.publishPaused(snapshot);
+        controller.onHostPlaybackChanged();
+        assertEquals(null, host.decoderEntry);
+        assertEquals(0, host.pauses);
+        assertEquals(1, host.submissions.size());
+    }
+
+    @Test public void unreadableControllerCannotRenewOldDescriptorFromStaleState() {
+        submitAndPublishPlaying(snapshot);
+        host.ready = false;
+        controller.onHostPlaybackChanged();
+        assertEquals(null, host.descriptorEntry);
+        host.ready = true;
+        controller.onHostPlaybackChanged();
+        assertEquals(snapshot.getStartEntryId(), host.descriptorEntry);
+        assertEquals(1, host.submissions.size());
+    }
+
     @Test public void descriptorTraceRequiresMatchingCurrentAndClearsOnReplacementOrCancel() {
         submit(snapshot);
         host.publishQueue(snapshot);

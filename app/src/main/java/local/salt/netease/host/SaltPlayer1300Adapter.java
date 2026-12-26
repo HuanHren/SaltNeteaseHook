@@ -41,6 +41,7 @@ public class SaltPlayer1300Adapter implements HostAdapter {
     private int outputProbeGeneration = -1;
     private int outputProbeAttempts;
     private boolean outputProbePending;
+    private int decoderPoll = -1;
 
     public SaltPlayer1300Adapter(Context context) {
         Context applicationContext = context.getApplicationContext();
@@ -194,6 +195,14 @@ public class SaltPlayer1300Adapter implements HostAdapter {
     /** Observe (never redispatch) a few times after an output mismatch. */
     private void maybeScheduleOutputProbe() {
         int generation = requestGeneration;
+        if (host.decoderCurrent && decoderPoll != generation && !closed) {
+            decoderPoll = generation;
+            mainHandler.postDelayed(() -> {
+                if (closed || generation != requestGeneration) return;
+                decoderPoll = -1;
+                if (recovery.renewCurrentDecoder()) maybeScheduleOutputProbe();
+            }, 2500L);
+        }
         if (outputProbeGeneration != generation) {
             outputProbeGeneration = generation;
             outputProbeAttempts = 0;
@@ -212,7 +221,8 @@ public class SaltPlayer1300Adapter implements HostAdapter {
             if (closed || generation != requestGeneration) return;
             outputProbePending = false;
             outputProbeAttempts++;
-            if (recovery.observeOutputIfUnconfirmed()) maybeScheduleOutputProbe();
+            recovery.observeOutputIfUnconfirmed();
+            maybeScheduleOutputProbe();
         }, 750L);
     }
 
@@ -399,9 +409,16 @@ public class SaltPlayer1300Adapter implements HostAdapter {
 
         @Override
         public void onHostReceipt(local.salt.netease.playback.PlaybackReceipt receipt) {
-            XposedBridge.log("SaltNeteaseHook: receipt=" + receipt.getState()
-                    + " request=" + receipt.getRequestId()
-                    + (receipt.getReason().isEmpty() ? "" : " reason=" + receipt.getReason()));
+            XposedBridge.log("SaltNeteaseHook: receipt=" + receipt.getState());
+        }
+
+        private boolean decoderCurrent;
+
+        @Override public void onDecoder(QueueSnapshot queue, QueueEntry entry) {
+            if (contract == null || contract.versionCode != 2026122401L) return;
+            decoderCurrent = entry != null && entry.getAudioUri() != null
+                    && entry.getAudioUri().startsWith("content://local.salt.netease.audio/");
+            HostFdTraceExperiment.observeDecoder(decoderCurrent ? queue : null, decoderCurrent ? entry : null);
         }
 
         @Override

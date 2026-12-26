@@ -13,6 +13,7 @@ import local.salt.netease.diagnostics.PlaybackDiagnostics;
 public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescriptorCallback {
     public interface AccountGuard { void check() throws Exception; }
 
+    private volatile DecoderRegistry.Open descriptor;
     private final AudioReadSession session;
     private final AccountGuard accountGuard;
     private final AudioCancellation cancellation = new AudioCancellation();
@@ -29,6 +30,17 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
         }
         this.session = session;
         this.accountGuard = accountGuard;
+    }
+
+    void register(String key, String source) {
+        if (!(session instanceof LeasedAudioReadSession)) return;
+        descriptor = new DecoderRegistry.Open(source, diagnosticId(),
+                ((LeasedAudioReadSession) session).ranged(), () -> {
+                    try { accountGuard.check(); return !cancellation.isCancelled(); }
+                    catch (Exception revoked) { return false; }
+                });
+        if (descriptor.reader != null) descriptor.reader.requireAccount(descriptor.authorized);
+        DecoderRegistry.INSTANCE.register(key, descriptor);
     }
 
     @Override
@@ -53,6 +65,8 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
             // AudioReadSession uses -1 EOF; Android's callback returns zero bytes at EOF.
             int returned = read == -1 ? 0 : read;
             evidence.end(readEvidence, returned);
+            try { DecoderRegistry.INSTANCE.completed(descriptor, offset, returned); }
+            catch (RuntimeException ignored) { /* speculation cannot fail a real read */ }
             return returned;
         } catch (Exception error) {
             evidence.fail(readEvidence, error.getClass().getSimpleName(),
@@ -77,6 +91,7 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
     public void onRelease() {
         PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
                 0L, "state=released mode=proxy fd=" + evidence.id());
+        DecoderRegistry.INSTANCE.release(descriptor);
         cancellation.cancel();
         try {
             session.close();

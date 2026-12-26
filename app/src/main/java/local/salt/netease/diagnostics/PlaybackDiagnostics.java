@@ -192,6 +192,7 @@ public final class PlaybackDiagnostics {
                     break;
                 case AUDIO_RANGE_READ:
                 case AUDIO_GRANT_RENEWAL:
+                    if (field.matches("budgetBytes=[0-9]{1,8}|estimatedMs=-?[0-9]{1,12}|limited=(true|false)")) allowed = field;
                     if (field.matches("processImportance=(-1|[0-9]{1,3})")) allowed = field;
                     if (field.matches("(offset|count|requested)=-?[0-9]{1,19}|http=[1-5][0-9]{2}|sameIdentity=(true|false)|retry|onRead|onGetSize|fd=fd-[0-9]{1,19}|phase=(begin|end|fail)")) allowed = field;
                     if (field.startsWith("error=")) allowed = "error=" + safeError(field.substring(6));

@@ -27,6 +27,11 @@ final class FakeHost implements HostRecoveryController.Host {
     int readinessRequests;
     int reads;
     int pauses;
+    String decoderEntry;
+    @Override public void onDecoder(QueueSnapshot queue, QueueEntry entry) {
+        decoderEntry = entry == null ? null : entry.getEntryId();
+    }
+
     String descriptorEntry;
     String descriptorQueue;
 

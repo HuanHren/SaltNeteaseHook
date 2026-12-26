@@ -68,6 +68,7 @@ public final class AudioContentProvider extends ContentProvider {
                     opened.getSession(), () -> runtime.requireCurrentAccount(accountKey));
             ParcelFileDescriptor result = storage.openProxyFileDescriptor(
                     ParcelFileDescriptor.MODE_READ_ONLY, callback, runtime.getCallbackHandler());
+            callback.register(ProxyIdentity.of(result), uri.toString());
             FdTracePreferences.provider(getContext(), uri, callback.diagnosticId(), false);
             Log.i(TAG, "Authorized audio proxy opened");
             PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
@@ -135,6 +136,18 @@ public final class AudioContentProvider extends ContentProvider {
     @Override
     public Bundle call(String method, String arg, Bundle extras) {
         HandoffCallerPolicy.requireHostOrModule(getContext());
+        if (DecoderRegistry.METHOD.equals(method) && extras != null && arg == null) {
+            long now = android.os.SystemClock.elapsedRealtime();
+            long sent = extras.getLong("elapsed", -1L);
+            if (sent < 0 || sent > now || now - sent > 3000L) return Bundle.EMPTY;
+            if (extras.getString("proxy") != null) updateMemoryPressure(now);
+            String id = DecoderRegistry.INSTANCE.observe(extras.getString("request"),
+                    extras.getString("queue"), extras.getString("entry"), extras.getString("proxy"),
+                    extras.getLong("seq"), extras.getBoolean("reset"));
+            Bundle result = new Bundle();
+            if (id != null && FdTracePreferences.requested(getContext())) result.putString("id", id);
+            return result;
+        }
         if (HostMetadataBridge.METHOD.equals(method)) {
             return HostMetadataBridge.read(extras);
         }
@@ -161,8 +174,40 @@ public final class AudioContentProvider extends ContentProvider {
         throw new UnsupportedOperationException("Read-only provider");
     }
 
+    private volatile long lastTrim = -60_000L;
+    private volatile long checkedAt = -60_000L;
+
+    private void updateMemoryPressure(long now) {
+        if (now - checkedAt < 10_000L || now - lastTrim < 30_000L) return;
+        android.app.ActivityManager manager = getContext().getSystemService(android.app.ActivityManager.class);
+        if (manager == null) return;
+        android.app.ActivityManager.MemoryInfo info = new android.app.ActivityManager.MemoryInfo();
+        manager.getMemoryInfo(info);
+        checkedAt = now;
+        Runtime vm = Runtime.getRuntime();
+        long free = vm.maxMemory() - vm.totalMemory() + vm.freeMemory();
+        DecoderRegistry.INSTANCE.pressure(free < 8L * 1024 * 1024 ? AdaptiveBufferBudget.Pressure.CRITICAL
+                : info.lowMemory || manager.isLowRamDevice() || free < 32L * 1024 * 1024
+                ? AdaptiveBufferBudget.Pressure.LOW : AdaptiveBufferBudget.Pressure.NORMAL);
+    }
+
+    @Override public void onTrimMemory(int level) {
+        super.onTrimMemory(level);
+        // UI_HIDDEN alone is normal when switching apps.
+        if (level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN) return;
+        lastTrim = android.os.SystemClock.elapsedRealtime();
+        DecoderRegistry.INSTANCE.pressure(level >= android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_CRITICAL
+                ? AdaptiveBufferBudget.Pressure.CRITICAL : AdaptiveBufferBudget.Pressure.LOW);
+    }
+
+    @Override public void onLowMemory() {
+        lastTrim = android.os.SystemClock.elapsedRealtime();
+        DecoderRegistry.INSTANCE.pressure(AdaptiveBufferBudget.Pressure.CRITICAL);
+    }
+
     @Override
     public void shutdown() {
+        DecoderRegistry.stage(null);
         if (runtime != null) {
             runtime.close();
         }

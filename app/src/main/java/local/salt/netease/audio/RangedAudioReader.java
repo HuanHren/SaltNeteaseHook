@@ -38,6 +38,11 @@ public final class RangedAudioReader implements AudioReadSession {
     private volatile int capacity;
     private volatile int window = MAX_AHEAD_BLOCKS;
     private volatile boolean currentDecoder;
+    private volatile java.util.function.BooleanSupplier accountAllowed = () -> true;
+
+    void requireAccount(java.util.function.BooleanSupplier allowed) {
+        accountAllowed = java.util.Objects.requireNonNull(allowed);
+    }
     private volatile Cooldown denial;
     private static final long[] BACKOFF = {150, 350, 750, 1500, 2500, 4000};
     private final AudioBlobStore store;
@@ -190,11 +195,13 @@ public final class RangedAudioReader implements AudioReadSession {
             ByteArrayOutputStream assembled = new ByteArrayOutputStream(blockSize);
             boolean refreshed = false;
             int attempts = 0;
+            long started = System.nanoTime();
             int fragments = 0;
             while (true) {
                 token.throwIfCancelled();
                 checkOpen();
                 if (file != null) return FILE;
+                if (!accountAllowed.getAsBoolean()) throw new IOException("Audio authorization revoked");
                 RemoteState before = state;
                 if (before.length >= 0L && start >= before.length) return EOF;
                 if (!refreshed && refresher != null &&
@@ -284,7 +291,9 @@ public final class RangedAudioReader implements AudioReadSession {
                 } catch (IOException error) {
                     token.throwIfCancelled();
                     int limit = retryLimit(before, error);
-                    if (attempts >= limit || !isTransient(error) || coolingDown()) throw error;
+                    if (attempts >= limit || !isTransient(error) || coolingDown()
+                            || !accountAllowed.getAsBoolean()
+                            || System.nanoTime() - started >= TimeUnit.SECONDS.toNanos(12)) throw error;
                     // Re-read only the current uncommitted fragment. A prior successful
                     // fragment is kept, and no state/permission failure is retried here.
                     awaitNetwork(token, BACKOFF[attempts++]);

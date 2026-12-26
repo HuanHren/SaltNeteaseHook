@@ -16,6 +16,7 @@ import java.util.HashSet;
 import java.util.Set;
 
 import local.salt.netease.playback.QueueEntry;
+import local.salt.netease.audio.DecoderRegistry;
 import local.salt.netease.metadata.HostMetadataBridge;
 import local.salt.netease.playback.QueueSnapshot;
 
@@ -103,6 +104,7 @@ public final class HandoffService extends Service {
                 Log.i(TAG, "Manifest ready: entries=" + snapshot.getEntries().size()
                         + " audioGrants=" + grantedAudio.size());
                 HostMetadataBridge.stage(snapshot, nativeArtworkSupported());
+                DecoderRegistry.stage(snapshot);
                 host.submit(manifestUri, callback);
                 Log.i(TAG, "Host dispatch returned");
             } catch (Exception error) {
@@ -111,9 +113,11 @@ public final class HandoffService extends Service {
                     if (manifestGranted) {
                         revokeManifest(manifest);
                     }
+                    grantedAudio.removeAll(audioGrants);
                     revokeAudio(grantedAudio);
                     QueueManifestProvider.remove(manifest.getLastPathSegment());
                 }
+                DecoderRegistry.stage(null);
                 HostMetadataBridge.clear();
                 Log.w(TAG, "Queue dispatch failed: " + error.getClass().getSimpleName());
                 if (error instanceof RemoteException) {
@@ -127,6 +131,7 @@ public final class HandoffService extends Service {
                 QueueManifestProvider.remove(Uri.parse(activeManifest).getLastPathSegment());
             }
             if (activeManifest != null && !activeManifest.equals(manifestUri)) {
+                audioGrants.removeAll(grantedAudio);
                 revokeAudio(audioGrants);
             }
             audioGrants.clear();
@@ -232,6 +237,7 @@ public final class HandoffService extends Service {
         }
 
         private void releaseActive() {
+            DecoderRegistry.stage(null);
             HostMetadataBridge.clear();
             if (activeManifest != null) {
                 Uri manifest = Uri.parse(activeManifest);

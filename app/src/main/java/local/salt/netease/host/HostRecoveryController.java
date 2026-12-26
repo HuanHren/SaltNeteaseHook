@@ -45,6 +45,8 @@ public final class HostRecoveryController {
         default void onHostState(HostStateSnapshot state, boolean queueMatches) {
             // Optional diagnostic boundary.
         }
+        default void onDecoder(QueueSnapshot snapshot, QueueEntry entry) {}
+
         default void onDescriptorCurrent(QueueSnapshot snapshot, QueueEntry entry,
                                          boolean playing, boolean buffering) {
             // Optional read-only diagnostic; unknown when either argument is null.
@@ -72,6 +74,9 @@ public final class HostRecoveryController {
     private String lastPlaybackReason = "";
     private String lastOutputCondition;
     private boolean outputConfirmed;
+    // The legacy single-URI adapter receives the same process-wide callbacks.
+    // It must not clear another adapter's active descriptor when it has no queue.
+    private boolean descriptorPublished;
     private boolean closed;
     private long requestStartedNs;
     private boolean capabilitiesMarked;
@@ -192,6 +197,27 @@ public final class HostRecoveryController {
         return canObserve() && lastPlaybackState == PlaybackState.OUTPUT_UNCONFIRMED;
     }
 
+    boolean renewCurrentDecoder() {
+        if (!canObserve() || lastPlaybackState != PlaybackState.PLAYING) return false;
+        try {
+            if (host.getReadinessToken() != hostInstance) {
+                clearDescriptorTrace();
+                return false;
+            }
+            HostStateSnapshot state = host.readState();
+            String entry = state == null || state.activeSongId == null ? null : entryIdForHostSong(state.activeSongId);
+            if (state != null && state.playbackAvailable && state.controllerPlaying && state.outputActive
+                    && !state.buffering && entry != null && entry.equals(lastPlaybackEntryId)
+                    && state.activeSongId.equals(state.publishedSongId) && queueMatches(state.normalSongIds)) {
+                descriptorPublished = true;
+                host.onDecoder(activeSnapshot, activeSnapshot.findEntry(entry));
+                return true;
+            }
+        } catch (Throwable ignored) { }
+        clearDescriptorTrace();
+        return false;
+    }
+
     public void onHostServiceStarted() {
         // A changed controller identity is handled in dispatchWhenReady. Duplicate service
         // callbacks with the same identity cannot cause a second submission.
@@ -245,6 +271,7 @@ public final class HostRecoveryController {
             // A temporarily unreadable controller is equivalent to a not-yet-ready controller.
         }
         if (currentInstance == null) {
+            clearDescriptorTrace();
             resetOutputProtection();
             requestReadinessOnce();
             return;
@@ -366,8 +393,12 @@ public final class HostRecoveryController {
         }
         if (activeSongId.equals(state.publishedSongId)) {
             try {
+                descriptorPublished = true;
                 host.onDescriptorCurrent(activeSnapshot, activeSnapshot.findEntry(entryId),
                         state.controllerPlaying, state.buffering);
+                boolean consuming = state.controllerPlaying && state.outputActive && !state.buffering;
+                host.onDecoder(consuming ? activeSnapshot : null,
+                        consuming ? activeSnapshot.findEntry(entryId) : null);
             } catch (Throwable ignored) {
                 // Diagnostic observation cannot interrupt host recovery.
             }
@@ -454,12 +485,15 @@ public final class HostRecoveryController {
     }
 
     private void clearDescriptorTrace() {
+        if (!descriptorPublished) return;
+        descriptorPublished = false;
+        try { host.onDecoder(null, null); } catch (Throwable ignored) { }
         try { host.onDescriptorCurrent(null, null, false, false); }
         catch (Throwable ignored) { /* diagnostic only */ }
     }
 
     private boolean canObserve() {
-        return canDispatch() && dispatchedRequestId != null;
+        return canDispatch() && dispatchedRequestId != null && !readinessRequested;
     }
 
     private void invalidateHostConfirmation() {
