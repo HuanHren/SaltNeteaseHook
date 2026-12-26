@@ -374,7 +374,12 @@ fun BridgeScaffold(
                     }
                 }
                 }
+                val artwork by local.salt.netease.metadata.HostMetadataBridge.currentArtwork.collectAsState()
+                val artworkSession by repository.accountSessions.collectAsState()
+                val handoff = libraryState.handoff
                 NowPlayingBar(
+                    artworkBytes = artwork?.forEntry(handoff.requestId, handoff.queueId,
+                        handoff.currentEntryId, artworkSession),
                     state = libraryState.handoff,
                     onToggle = repository::togglePlayback,
                     onNext = repository::nextPlayback,

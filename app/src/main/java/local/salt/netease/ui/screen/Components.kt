@@ -65,11 +65,13 @@ fun Artwork(
     sharedKey: String? = null,
     sharedTransitionScope: SharedTransitionScope? = null,
     animatedVisibilityScope: AnimatedVisibilityScope? = null,
+    imageBytes: ByteArray? = null,
 ) {
     val shape = RoundedCornerShape(corner)
     // Neutral, theme-derived surfaces (including dark mode), not arbitrary album colors.
     val placeholderColor = SaltTheme.colors.subBackground
-    var loaded by remember(url) { mutableStateOf(false) }
+    val imageModel = imageBytes ?: url?.takeIf { it.isNotBlank() }
+    var loaded by remember(imageModel) { mutableStateOf(false) }
     val imageAlpha by animateFloatAsState(targetValue = if (loaded) 1f else 0f, label = "artwork")
     val baseModifier = Modifier.size(size)
     val sharedModifier = if (sharedKey != null && animatedVisibilityScope != null) {
@@ -93,9 +95,9 @@ fun Artwork(
             modifier = Modifier.size(24.dp),
             tint = SaltTheme.colors.subText,
         )
-        if (!url.isNullOrBlank()) {
+        if (imageModel != null) {
             AsyncImage(
-                model = url,
+                model = imageModel,
                 contentDescription = title,
                 modifier = Modifier
                     .fillMaxSize()

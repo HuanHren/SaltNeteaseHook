@@ -45,6 +45,7 @@ fun NowPlayingBar(
     onOpenSalt: () -> Unit,
     reduceMotion: Boolean,
     modifier: Modifier = Modifier,
+    artworkBytes: ByteArray? = null,
 ) {
     AnimatedVisibility(
         visible = state.stage != PlaybackState.IDLE,
@@ -61,8 +62,8 @@ fun NowPlayingBar(
         ) {
             Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (state.coverUrl != null) {
-                        Artwork(url = state.coverUrl, title = state.title ?: "当前歌曲", size = 44.dp, corner = 10.dp)
+                    if (state.coverUrl != null || artworkBytes != null) {
+                        Artwork(url = state.coverUrl, imageBytes = artworkBytes, title = state.title ?: "当前歌曲", size = 44.dp, corner = 10.dp)
                     } else {
                         Box(
                             modifier = Modifier

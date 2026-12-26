@@ -12,6 +12,8 @@ import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
@@ -21,6 +23,15 @@ import local.salt.netease.playback.QueueSnapshot
 import java.io.ByteArrayOutputStream
 import java.net.URI
 import javax.net.ssl.HttpsURLConnection
+
+internal class CurrentArtwork(
+    private val request: String, private val queue: String, private val entry: String,
+    private val session: SessionInfo, bytes: ByteArray,
+) {
+    private val image = bytes.copyOf()
+    fun forEntry(requestId: String?, queueId: String?, entryId: String?, account: SessionInfo?): ByteArray? =
+        image.takeIf { request == requestId && queue == queueId && entry == entryId && session == account }
+}
 
 /**
  * Module process only. Active request/account and entry identity gate the IPC metadata
@@ -40,6 +51,8 @@ object HostMetadataBridge {
     ).apply { allowCoreThreadTimeOut(true) }
     private var client: NeteaseClient? = null
     private var active: Active? = null
+    private val readyArtwork = MutableStateFlow<CurrentArtwork?>(null)
+    internal val currentArtwork = readyArtwork.asStateFlow()
 
     private class ArtworkFlight {
         val result = CompletableFuture<ByteArray?>()
@@ -108,6 +121,7 @@ object HostMetadataBridge {
     /** Caller holds the bridge monitor. Queued work is removed; a running socket may
      * not be interruptible, so its existing finite deadline and stale-result checks remain. */
     private fun cancelMetadata(state: Active) {
+        readyArtwork.value = null
         state.lyricFlight?.let { lookup ->
             state.lyricFlight = null
             lookup.result.complete(null)
@@ -160,6 +174,8 @@ object HostMetadataBridge {
                         state.retryAfter["art"] = System.nanoTime() + cooldownNanos
                     } else {
                         state.cache["art"] = bytes
+                        readyArtwork.value = CurrentArtwork(state.snapshot.requestId,
+                            state.snapshot.queueId, id, state.account, bytes)
                         deliver = bytes
                     }
                 }
