@@ -23,6 +23,22 @@ import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
 
 public class RangedAudioReaderTest {
+    @Test public void briefOfflineWindowWaitsAndReturnsExactSameRange() throws Exception {
+        byte[] data = AudioTestSupport.bytes(64, 7);
+        AtomicInteger attempts = new AtomicInteger();
+        AudioTestSupport.FakeTransport transport = new AudioTestSupport.FakeTransport((request, token) -> {
+            if (request.getRangeStart() == 16 && attempts.incrementAndGet() <= 2)
+                throw new java.net.UnknownHostException("offline fixture");
+            return AudioTestSupport.partial(data, request);
+        });
+        try (RangedAudioReader reader = reader("outage", transport, AudioTestSupport.grant("a", 1L, 1L), null, 16)) {
+            reader.length(CancellationToken.NONE);
+            byte[] out = new byte[16];
+            assertEquals(16, reader.read(16, out, 0, 16, CancellationToken.NONE));
+            assertArrayEquals(Arrays.copyOfRange(data, 16, 32), out);
+            assertEquals(3, attempts.get());
+        }
+    }
     @Rule
     public final TemporaryFolder temporary = new TemporaryFolder();
 
@@ -208,6 +224,23 @@ public class RangedAudioReaderTest {
             assertEquals(1, refreshes.get());
             assertEquals(2, responses.get());
             reader.close();
+        }
+    }
+
+    @Test
+    public void failedRenewalAfterForbiddenCannotLoopOnRevokedUrl() throws Exception {
+        AtomicInteger refreshes = new AtomicInteger();
+        AudioTestSupport.FakeTransport transport = new AudioTestSupport.FakeTransport((req, token) ->
+                AudioTestSupport.response(403, new byte[0], 0, null, null));
+        try (RangedAudioReader reader = reader("renewal-offline", transport,
+                AudioTestSupport.grant("a", 3L, 1L), (previous, token) -> {
+                    refreshes.incrementAndGet();
+                    throw new java.net.UnknownHostException("offline");
+                }, 8)) {
+            expectIOException(reader);
+            expectIOException(reader);
+            assertEquals(1, transport.requestCount());
+            assertEquals(1, refreshes.get());
         }
     }
 
