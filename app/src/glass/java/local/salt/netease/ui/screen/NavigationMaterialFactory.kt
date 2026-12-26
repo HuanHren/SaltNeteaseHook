@@ -97,13 +97,18 @@ internal fun rememberNavigationMaterial(enabled: Boolean, wide: Boolean): Naviga
             Modifier.drawBackdrop(
                 backdrop = backdrop,
                 shape = { NavigationPillShape },
-                effects = { refractNavigation(pressure) },
+                effects = {
+                    // Separate high-contrast list text from the selected label. Leave
+                    // the independent ink pass sharp, even while the lens moves.
+                    blur((4f - 3f * pressure).dp.toPx())
+                    refractNavigation(pressure)
+                },
                 onDrawSurface = {
-                    val centerAlpha = .75f + pressure * .18f
+                    val centerAlpha = .84f + pressure * .09f
                     drawRect(Brush.radialGradient(
                         0f to surface.copy(alpha = centerAlpha),
-                        .60f to surface.copy(alpha = centerAlpha - .06f),
-                        1f to surface.copy(alpha = .38f),
+                        .72f to surface.copy(alpha = centerAlpha - .04f),
+                        1f to surface.copy(alpha = .52f),
                         radius = size.minDimension * .6f,
                     ))
                     drawRect(selectionTint.copy(alpha = .11f * (1f - pressure)))
