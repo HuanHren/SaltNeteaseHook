@@ -56,6 +56,12 @@ public final class HostServiceKeeper implements ServiceConnection {
         instance.rearm();
     }
 
+    /** Existing explicit online playback request may re-arm on ordinary lifecycle.
+     * Merely opening Salt Player must not create a new MusicService binding. */
+    public static synchronized void rearmExisting() {
+        if (instance != null) instance.rearm();
+    }
+
     /** Re-arms a stopped/rejected binding without restarting an already busy controller. */
     public static void request(Context context) {
         connect(context);

@@ -1,22 +1,36 @@
 package local.salt.netease.ui.screen
 
+import androidx.compose.foundation.IndicationNodeFactory
+import androidx.compose.foundation.LocalIndication
+import androidx.compose.foundation.interaction.InteractionSource
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.ContentDrawScope
+import androidx.compose.ui.node.DelegatableNode
+import androidx.compose.ui.node.DrawModifierNode
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.getUnclippedBoundsInRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipe
 import androidx.compose.ui.unit.dp
-import com.moriafly.salt.ui.SaltConfigs
-import com.moriafly.salt.ui.SaltTheme
-import com.moriafly.salt.ui.UnstableSaltUiApi
-import com.moriafly.salt.ui.material.rememberGlassSource
+import local.salt.netease.ui.BridgeTheme
 import local.salt.netease.ui.model.Destination
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import java.util.concurrent.atomic.AtomicInteger
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -63,17 +77,152 @@ class LiquidBottomBarTest {
         }
     }
 
-    @OptIn(UnstableSaltUiApi::class)
+    @Test
+    @Config(sdk = [34], qualifiers = "w320dp-h720dp-xxhdpi")
+    fun narrowHighDensityLargeTextDoesNotOverlapAndTabsStayCentered() {
+        var selected by mutableStateOf(Destination.Discover)
+        composeRule.setContent {
+            val density = LocalDensity.current
+            CompositionLocalProvider(LocalDensity provides Density(density.density, fontScale = 2f)) {
+                TestBottomBar(selected = selected, onSelect = { selected = it })
+            }
+        }
+
+        val bar = composeRule.onNodeWithTag("liquid-nav", useUnmergedTree = true)
+            .assertIsDisplayed().getUnclippedBoundsInRoot()
+        Destination.entries.forEach { destination ->
+            val tab = composeRule.onNodeWithTag("nav-tab-${destination.name}", useUnmergedTree = true)
+                .assertIsDisplayed().getUnclippedBoundsInRoot()
+            val icon = composeRule.onNodeWithTag("nav-icon-${destination.name}", useUnmergedTree = true)
+                .assertIsDisplayed().getUnclippedBoundsInRoot()
+            val label = composeRule.onNodeWithTag("nav-label-${destination.name}", useUnmergedTree = true)
+                .assertIsDisplayed().getUnclippedBoundsInRoot()
+            assertTrue("Tab is inside bar", tab.left >= bar.left - 1.dp && tab.right <= bar.right + 1.dp)
+            assertTrue("Icon row sits strictly above label row", icon.bottom + 1.dp <= label.top)
+            assertTrue("Label is inside its cell", label.bottom <= tab.bottom + 1.dp)
+            val iconCenter = (icon.left + icon.right) / 2
+            val labelCenter = (label.left + label.right) / 2
+            assertTrue("Icon and text share a horizontal center",
+                kotlin.math.abs((iconCenter - labelCenter).value) <= 1f)
+        }
+
+        composeRule.onNodeWithTag("nav-tab-Mine", useUnmergedTree = true).performTouchInput { click() }
+        composeRule.onNodeWithTag("nav-tab-Mine", useUnmergedTree = true).assertIsSelected()
+        composeRule.runOnIdle { assertEquals(Destination.Mine, selected) }
+    }
+
+    @Test
+    fun cancelledDragDoesNotChangeSelectedTab() {
+        var selected by mutableStateOf(Destination.Search)
+        var selections = 0
+        composeRule.setContent {
+            TestBottomBar(selected = selected, onSelect = { selected = it; selections++ })
+        }
+        composeRule.onNodeWithTag("liquid-nav", useUnmergedTree = true).performTouchInput {
+            down(center)
+            moveBy(Offset(100.dp.toPx(), 0f))
+            cancel()
+        }
+        composeRule.runOnIdle {
+            assertEquals(Destination.Search, selected)
+            assertEquals(0, selections)
+        }
+    }
+
+    @Test
+    fun pressUsesInsetPillInsteadOfInheritedRectangularIndicationThenSelectsOnRelease() {
+        var selected by mutableStateOf(Destination.Discover)
+        var selections = 0
+        val defaultIndicationCreations = AtomicInteger()
+        // Supply a deliberately rectangular default indication below the theme.
+        // A selectable that implicitly inherits it will construct this drawing
+        // node on attachment or the first interaction.
+        val rectangle = object : IndicationNodeFactory {
+            override fun create(interactionSource: InteractionSource): DelegatableNode {
+                defaultIndicationCreations.incrementAndGet()
+                return object : Modifier.Node(), DrawModifierNode {
+                    override fun ContentDrawScope.draw() {
+                        drawContent()
+                        drawRect(Color.Magenta)
+                    }
+                }
+            }
+            override fun equals(other: Any?): Boolean = this === other
+            override fun hashCode(): Int = System.identityHashCode(this)
+        }
+        composeRule.setContent {
+            BridgeTheme(darkTheme = false) {
+                CompositionLocalProvider(LocalIndication provides rectangle) {
+                    LiquidBottomBar(
+                        selected = selected,
+                        onSelect = { selected = it; selections++ },
+                        material = plainNavigationMaterial(),
+                        reduceMotion = true,
+                    )
+                }
+            }
+        }
+
+        val search = composeRule.onNodeWithTag("nav-tab-Search", useUnmergedTree = true)
+        val feedback = composeRule.onNodeWithTag("nav-feedback-fill-Search", useUnmergedTree = true)
+        feedback.assertDoesNotExist()
+        search.performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(200)
+        val bounds = search.getUnclippedBoundsInRoot()
+        val pillBounds = feedback.assertIsDisplayed().getUnclippedBoundsInRoot()
+        assertTrue("Feedback has a real inset on both axes",
+            pillBounds.left > bounds.left && pillBounds.right < bounds.right &&
+                pillBounds.top > bounds.top && pillBounds.bottom < bounds.bottom)
+        composeRule.runOnIdle {
+            assertEquals("No inherited rectangular indication may be constructed", 0,
+                defaultIndicationCreations.get())
+            assertEquals(Destination.Discover, selected)
+            assertEquals(0, selections)
+        }
+
+        search.performTouchInput { up() }
+        composeRule.mainClock.advanceTimeBy(200)
+        feedback.assertDoesNotExist()
+        search.assertIsSelected()
+        composeRule.runOnIdle {
+            assertEquals(0, defaultIndicationCreations.get())
+            assertEquals(Destination.Search, selected)
+            assertEquals(1, selections)
+        }
+    }
+
+    @Test
+    fun cancelledPressClearsFeedbackWithoutSelectingTheTab() {
+        var selected by mutableStateOf(Destination.Discover)
+        var selections = 0
+        composeRule.setContent {
+            TestBottomBar(selected = selected, onSelect = { selected = it; selections++ })
+        }
+
+        val search = composeRule.onNodeWithTag("nav-tab-Search", useUnmergedTree = true)
+        val feedback = composeRule.onNodeWithTag("nav-feedback-fill-Search", useUnmergedTree = true)
+        search.performTouchInput { down(center) }
+        composeRule.mainClock.advanceTimeBy(200)
+        feedback.assertIsDisplayed()
+        search.performTouchInput { cancel() }
+        composeRule.mainClock.advanceTimeBy(200)
+        feedback.assertDoesNotExist()
+        composeRule.runOnIdle {
+            assertEquals(Destination.Discover, selected)
+            assertEquals(0, selections)
+        }
+    }
+
     @Composable
     private fun TestBottomBar(
         selected: Destination,
         onSelect: (Destination) -> Unit,
     ) {
-        SaltTheme(configs = SaltConfigs.default(isDarkTheme = false)) {
+        BridgeTheme(darkTheme = false) {
             LiquidBottomBar(
                 selected = selected,
                 onSelect = onSelect,
-                glassSource = rememberGlassSource(),
+                material = plainNavigationMaterial(),
                 reduceMotion = true,
             )
         }

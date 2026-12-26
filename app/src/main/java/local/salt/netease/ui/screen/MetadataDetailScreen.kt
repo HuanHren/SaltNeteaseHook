@@ -43,7 +43,7 @@ fun ArtistDetailScreen(id: Long, repository: BridgeRepository, onBack: () -> Uni
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bridgeFooterInset(112.dp)),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {
@@ -81,7 +81,7 @@ fun AlbumDetailScreen(id: Long, repository: BridgeRepository, onBack: () -> Unit
     }
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 112.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bridgeFooterInset(112.dp)),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         item {

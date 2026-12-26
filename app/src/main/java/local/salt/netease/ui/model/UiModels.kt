@@ -47,6 +47,10 @@ data class PlaylistUi(
     val creatorId: Long? = null,
     val description: String? = null,
     val tags: List<String> = emptyList(),
+    val rankingPreview: List<local.salt.netease.ncmapi.model.RankingTrackPreview> = emptyList(),
+    val rankingUpdateFrequency: String? = null,
+    val rankingRecommended: Boolean? = null,
+    val rankingToplistType: String? = null,
 )
 
 data class PlaylistDetailUi(

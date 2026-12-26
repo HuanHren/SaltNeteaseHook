@@ -4,6 +4,9 @@ import android.content.ComponentName;
 import android.content.Context;
 import android.content.Intent;
 import android.os.Handler;
+import android.os.Bundle;
+import android.net.Uri;
+import local.salt.netease.handoff.HandoffContract;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.media.AudioManager;
@@ -46,9 +49,33 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         this.host = new RealHost(this.context, context.getClassLoader());
         this.recovery = new HostRecoveryController(host);
         ACTIVE_ADAPTERS.addIfAbsent(this);
+        loadOutputProtectionPreference();
         PlaybackDiagnostics.success(null, null,
                 PlaybackDiagnostics.Stage.HOST_ADAPTER_INITIALIZED, 0L,
                 "adapter=SaltPlayer1300Adapter");
+    }
+
+    /** One ordinary configuration read for the exact observed host ABI; never
+     * block its main playback thread on the bridge process. A failed read is disabled. */
+    private void loadOutputProtectionPreference() {
+        if (host.contract == null || host.contract.versionCode != 2026122401L) return;
+        Thread worker = new Thread(() -> {
+            try {
+                Bundle config = context.getContentResolver().call(
+                        Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
+                        OutputProtectionPreferences.READ_METHOD, null, null);
+                boolean enabled = config != null &&
+                        config.getBoolean(OutputProtectionPreferences.REQUESTED_KEY, false);
+                mainHandler.post(() -> {
+                    if (!closed && HostObservationRegistry.getContract() == host.contract) {
+                        recovery.setOutputProtectionEnabled(enabled);
+                    }
+                });
+            } catch (RuntimeException unavailable) {
+                // Default disabled; configuration availability is not playback evidence.
+            }
+        }, "SaltNeteaseOutputProtectionConfig");
+        worker.start();
     }
 
     @Override
@@ -176,7 +203,10 @@ public class SaltPlayer1300Adapter implements HostAdapter {
             outputProbeAttempts = 0;
             return;
         }
-        if (outputProbePending || outputProbeAttempts >= 3 || closed) return;
+        // Only an expressly enabled experimental guard observes long enough for
+        // its four-second threshold; still a finite, request-bound probe.
+        int maxAttempts = recovery.isOutputProtectionEnabled() ? 6 : 3;
+        if (outputProbePending || outputProbeAttempts >= maxAttempts || closed) return;
         outputProbePending = true;
         mainHandler.postDelayed(() -> {
             if (closed || generation != requestGeneration) return;
@@ -375,16 +405,25 @@ public class SaltPlayer1300Adapter implements HostAdapter {
         }
 
         @Override
+        public void onDescriptorCurrent(QueueSnapshot snapshot, QueueEntry entry,
+                                        boolean playing, boolean buffering) {
+            HostFdTraceExperiment.current(entry == null ? null : entry.getAudioUri(),
+                    snapshot == null ? null : snapshot.getQueueId(),
+                    entry == null ? null : entry.getEntryId(), playing, buffering);
+        }
+
+        @Override
         public void onHostState(HostStateSnapshot state, boolean queueMatches) {
-            String key = " matches=" + queueMatches + " playing=" + state.controllerPlaying
-                    + " output=" + state.outputActive + " buffering=" + state.buffering
+            String key = " queueMatches=" + queueMatches + " controllerPlaying=" + state.controllerPlaying
+                    + " outputActive=" + state.outputActive + " buffering=" + state.buffering
                     + " playbackAvailable=" + state.playbackAvailable;
             long now = SystemClock.elapsedRealtime();
             if (key.equals(lastOutputLogKey) && now - lastOutputLogMs < 2000L) return;
             lastOutputLogKey = key;
             lastOutputLogMs = now;
             String detail = "host queue count=" + state.normalSongIds.size() + key
-                    + " positionMs=" + state.positionMs;
+                    + " positionMs=" + state.positionMs + " processImportance="
+                    + local.salt.netease.diagnostics.ProcessImportance.current();
             if (contract != null && contract.versionCode == 2026122401L
                     && HostObservationRegistry.getContract() == contract) {
                 if (!directDiagnosticsResolved) {

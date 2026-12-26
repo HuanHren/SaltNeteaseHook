@@ -7,6 +7,7 @@ import android.os.Looper
 import local.salt.netease.diagnostics.PlaybackDiagnostics
 import android.util.Log
 import java.util.concurrent.CompletableFuture
+import java.util.concurrent.FutureTask
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.RejectedExecutionException
@@ -38,13 +39,20 @@ object HostMetadataBridge {
     private var client: NeteaseClient? = null
     private var active: Active? = null
 
-    private class Active(val snapshot: QueueSnapshot, val account: SessionInfo) {
+    private class ArtworkFlight {
+        val result = CompletableFuture<ByteArray?>()
+        var worker: FutureTask<Unit>? = null
+        val startedNanos = System.nanoTime()
+    }
+
+    private class Active(val snapshot: QueueSnapshot, val account: SessionInfo,
+        val prewarmTransport: ((URI) -> ArtworkResult)?) {
         var currentEntry = snapshot.entries[snapshot.startIndex].entryId
         var entryRevision = 0L
         val cache = mutableMapOf<String, ByteArray>()
         val loading = mutableSetOf<String>()
         val retryAfter = mutableMapOf<String, Long>()
-        var artworkFlight: CompletableFuture<ByteArray?>? = null
+        var artworkFlight: ArtworkFlight? = null
     }
 
     @JvmStatic @Synchronized fun initialize(value: NeteaseClient) {
@@ -52,13 +60,19 @@ object HostMetadataBridge {
         clear()
     }
 
-    @JvmStatic @Synchronized fun stage(snapshot: QueueSnapshot) {
+    @JvmStatic fun stage(snapshot: QueueSnapshot, nativeArtworkSupported: Boolean) =
+        stage(snapshot, if (nativeArtworkSupported) ::fetchArtwork else null)
+
+    /** The version-gated entry point prewarms for verified artwork ABI; synthetic fixtures inject an offline
+     * transport (or null to isolate read-only behavior). */
+    @Synchronized internal fun stage(snapshot: QueueSnapshot, artworkTransport: ((URI) -> ArtworkResult)?) {
         val account = client?.session?.state?.value
         if (active?.snapshot?.requestId == snapshot.requestId &&
             active?.snapshot?.queueId == snapshot.queueId && active?.account == account) return
-        active?.artworkFlight?.complete(null)
+        active?.let(::cancelArtwork)
         active = if (account != null && snapshot.sessionEpoch == account.generation &&
-            account.loggedIn == (account.accountId != null)) Active(snapshot, account) else null
+            account.loggedIn == (account.accountId != null)) Active(snapshot, account, artworkTransport) else null
+        active?.let(::prewarmCurrentArtwork)
     }
 
     @JvmStatic @Synchronized fun advance(requestId: String, queueId: String, entryId: String?) {
@@ -70,18 +84,114 @@ object HostMetadataBridge {
             state.cache.clear()
             state.loading.clear()
             state.retryAfter.clear()
-            state.artworkFlight?.complete(null)
-            state.artworkFlight = null
+            cancelArtwork(state)
+            prewarmCurrentArtwork(state)
         }
     }
 
     @JvmStatic @Synchronized fun clear() {
-        active?.artworkFlight?.complete(null)
+        active?.let(::cancelArtwork)
         active = null
     }
 
     @JvmStatic @Synchronized fun clearRequest(requestId: String) {
         if (active?.snapshot?.requestId == requestId) clear()
+    }
+
+    /** Caller holds the bridge monitor. Queued work is removed; a running socket may
+     * not be interruptible, so its existing finite deadline and stale-result checks remain. */
+    private fun cancelArtwork(state: Active) {
+        val flight = state.artworkFlight ?: return
+        state.artworkFlight = null
+        flight.result.complete(null)
+        flight.worker?.let { job ->
+            job.cancel(true)
+            artworkExecutor.remove(job)
+        }
+    }
+
+    /** Prewarm only the already authorized current entry, never another queue item.
+     * No network work or wait runs on the submit/receipt thread. */
+    private fun prewarmCurrentArtwork(state: Active) {
+        val transport = state.prewarmTransport ?: return
+        val api = client ?: return
+        val entry = state.snapshot.findEntry(state.currentEntry) ?: return
+        val key = MetadataAccessKey(state.snapshot.requestId, state.snapshot.queueId,
+            state.snapshot.sessionEpoch, state.currentEntry, entry.audioUri)
+        if (!authorized(state.account, api.session.state.value, key, key)) return
+        if (state.cache.containsKey("art") ||
+            System.nanoTime() < (state.retryAfter["art"] ?: Long.MIN_VALUE)) return
+        startArtwork(state, api, entry.song, state.currentEntry, state.entryRevision, transport)
+    }
+
+    /** Both read and prewarm enter under the same monitor and share the same flight. */
+    private fun startArtwork(state: Active, api: NeteaseClient,
+        song: local.salt.netease.model.Song, id: String, revision: Long,
+        artworkTransport: (URI) -> ArtworkResult): ArtworkFlight {
+        state.artworkFlight?.let { return it }
+        val flight = ArtworkFlight()
+        state.artworkFlight = flight
+        fun stillCurrent(): Boolean = synchronized(this) {
+            active === state && state.currentEntry == id && state.entryRevision == revision &&
+                client === api && api.session.state.value == state.account &&
+                state.artworkFlight === flight
+        }
+
+        // Deliver late bytes only to this same current entry. No native refresh is
+        // scheduled: a validated cache hit is not a guarantee of rendered pixels.
+        fun completeArtwork(bytes: ByteArray?, cooldownNanos: Long = 20_000_000_000L) {
+            var deliver: ByteArray? = null
+            synchronized(this) {
+                if (stillCurrent()) {
+                    state.artworkFlight = null
+                    if (bytes == null) {
+                        state.retryAfter["art"] = System.nanoTime() + cooldownNanos
+                    } else {
+                        state.cache["art"] = bytes
+                        deliver = bytes
+                    }
+                }
+            }
+            if (deliver != null && System.nanoTime() - flight.startedNanos >=
+                TimeUnit.MILLISECONDS.toNanos(MAX_ART_WAIT_MS)) {
+                recordArtworkOutcome("LATE_READY", flight.startedNanos)
+            } else if (bytes != null && deliver == null) {
+                recordArtworkOutcome("STALE", flight.startedNanos)
+            }
+            flight.result.complete(deliver)
+        }
+
+        val worker = FutureTask<Unit> {
+            var bytes: ByteArray? = null
+            try {
+                if (stillCurrent()) {
+                    val result = runBlocking {
+                        resolveAuthorizedArtwork(song.picUrl, ::stillCurrent,
+                            detail = { withTimeout(1500L) {
+                                api.songs.artworkForSession(song.id, state.account)
+                            } },
+                            fetch = artworkTransport,
+                        )
+                    }
+                    recordArtworkOutcome(result.outcome.name, flight.startedNanos)
+                    bytes = result.bytes
+                }
+            } catch (_: Throwable) {
+                recordArtworkOutcome(if (stillCurrent()) "IO_FAILURE" else "STALE", flight.startedNanos)
+            } finally {
+                completeArtwork(bytes)
+            }
+        }
+        flight.worker = worker
+        try {
+            artworkExecutor.execute(worker)
+        } catch (error: Throwable) {
+            worker.cancel(false)
+            recordArtworkOutcome(if (error is RejectedExecutionException) "WORKER_BUSY" else "IO_FAILURE",
+                flight.startedNanos)
+            completeArtwork(null, cooldownNanos = 1_000_000_000L)
+        }
+        return flight
     }
 
     @JvmStatic fun read(extras: Bundle?): Bundle? = read(extras, ::fetchArtwork)
@@ -106,8 +216,7 @@ object HostMetadataBridge {
         val api: NeteaseClient
         val song: local.salt.netease.model.Song
         val revision: Long
-        var artworkFlight: CompletableFuture<ByteArray?>? = null
-        var artworkOwner = false
+        var artworkFlight: ArtworkFlight? = null
         synchronized(this) {
             state = active ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
             api = client ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
@@ -141,12 +250,7 @@ object HostMetadataBridge {
                 return null
             }
             if (kind == "art") {
-                artworkFlight = state.artworkFlight
-                if (artworkFlight == null) {
-                    artworkFlight = CompletableFuture()
-                    state.artworkFlight = artworkFlight
-                    artworkOwner = true
-                }
+                artworkFlight = startArtwork(state, api, entry.song, id, revision, artworkTransport)
             } else {
                 if (kind in state.loading) return null
                 state.loading.add(kind)
@@ -158,63 +262,10 @@ object HostMetadataBridge {
         }
         if (kind == "art") {
             val flight = artworkFlight ?: return null
-            if (artworkOwner) {
-                // Completion may outlive this one UI request; keep the cache warm only for
-                // the same active entry revision. The decoder/Binder never waits indefinitely.
-                fun completeArtwork(bytes: ByteArray?, cooldownNanos: Long = 20_000_000_000L) {
-                    var deliver: ByteArray? = null
-                    synchronized(this) {
-                        if (stillCurrent() && state.artworkFlight === flight) {
-                            state.artworkFlight = null
-                            if (bytes == null) {
-                                state.retryAfter[kind] = System.nanoTime() + cooldownNanos
-                            } else {
-                                state.cache[kind] = bytes
-                                deliver = bytes
-                            }
-                        }
-                    }
-                    // A result after the owner's bounded wait can warm the currently
-                    // authorized cache but does not establish native image rendering.
-                    if (deliver != null && System.nanoTime() - startedNanos >=
-                        TimeUnit.MILLISECONDS.toNanos(MAX_ART_WAIT_MS)) {
-                        artOutcome("LATE_READY")
-                    } else if (bytes != null && deliver == null) {
-                        artOutcome("STALE")
-                    }
-                    flight.complete(deliver)
-                }
-                try {
-                    artworkExecutor.execute {
-                        var bytes: ByteArray? = null
-                        try {
-                            if (stillCurrent()) {
-                                val result = runBlocking {
-                                    resolveAuthorizedArtwork(song.picUrl, ::stillCurrent,
-                                        detail = { withTimeout(1500L) {
-                                            api.songs.artworkForSession(song.id, state.account)
-                                        } },
-                                        fetch = artworkTransport,
-                                    )
-                                }
-                                recordArtworkOutcome(result.outcome.name, startedNanos)
-                                bytes = result.bytes
-                            }
-                        } catch (_: Throwable) {
-                            recordArtworkOutcome("IO_FAILURE", startedNanos)
-                        } finally {
-                            completeArtwork(bytes)
-                        }
-                    }
-                } catch (error: Throwable) {
-                    recordArtworkOutcome(if (error is RejectedExecutionException) "WORKER_BUSY" else "IO_FAILURE", startedNanos)
-                    completeArtwork(null, cooldownNanos = 1_000_000_000L)
-                }
-            }
             val shared = try {
                 val remainingNanos = TimeUnit.MILLISECONDS.toNanos(MAX_ART_WAIT_MS) -
                     (System.nanoTime() - startedNanos)
-                flight.get(maxOf(0L, remainingNanos), TimeUnit.NANOSECONDS)
+                flight.result.get(maxOf(0L, remainingNanos), TimeUnit.NANOSECONDS)
             } catch (_: java.util.concurrent.TimeoutException) {
                 recordArtworkOutcome("WAIT_TIMEOUT", startedNanos)
                 null

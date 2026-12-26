@@ -5,7 +5,6 @@ import android.content.SharedPreferences;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Handler;
-import android.os.HandlerThread;
 import android.util.Base64;
 import android.util.Log;
 
@@ -32,7 +31,7 @@ public final class AudioProviderRuntime implements AutoCloseable {
 
     private final Context context;
     private final ExecutorService ioExecutor;
-    private final HandlerThread callbackThread;
+    private final ProxyCallbackPool callbackPool;
     private final AudioBlobStore store;
     private final CacheStorageSettings cacheSettings;
     private final ManagedCacheDirectory.Selection activeStorage;
@@ -87,8 +86,7 @@ public final class AudioProviderRuntime implements AutoCloseable {
         this.activeStorage = resolved;
         this.store = candidate;
         this.ioExecutor = Executors.newCachedThreadPool();
-        this.callbackThread = new HandlerThread("SaltAudioProxy");
-        this.callbackThread.start();
+        this.callbackPool = new ProxyCallbackPool();
         this.transport = new HttpURLConnectionTransport(15_000, 30_000);
         this.downloader = new AudioDownloader(store, transport, ioExecutor);
         this.resolver = new CachingAudioSourceResolver(sourceResolver, ioExecutor, 256,
@@ -233,7 +231,7 @@ public final class AudioProviderRuntime implements AutoCloseable {
     }
 
     public Handler getCallbackHandler() {
-        return new Handler(callbackThread.getLooper());
+        return callbackPool.next();
     }
 
     public AudioGrant getLastGrant() {
@@ -383,7 +381,7 @@ public final class AudioProviderRuntime implements AutoCloseable {
         resolver.close();
         downloader.close();
         ioExecutor.shutdownNow();
-        callbackThread.quitSafely();
+        callbackPool.close();
     }
 
     public static final class OpenedAudio implements AutoCloseable {

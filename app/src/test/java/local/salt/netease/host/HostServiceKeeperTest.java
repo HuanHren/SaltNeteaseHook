@@ -38,6 +38,20 @@ public class HostServiceKeeperTest {
     }
 
     @Test
+    public void ordinaryActivityLifecycleDoesNotCreateANewMusicServiceBinding() {
+        TestContext context = new TestContext();
+        HostServiceKeeper.rearmExisting();
+        assertEquals(0, context.bindAttempts);
+        HostServiceKeeper.request(context);
+        assertEquals(1, context.bindAttempts);
+        HostServiceKeeper.rearmExisting();
+        assertEquals(1, context.bindAttempts);
+        HostServiceKeeper.disconnect();
+        HostServiceKeeper.rearmExisting();
+        assertEquals(1, context.bindAttempts);
+    }
+
+    @Test
     public void hostBindingSurvivesUiLossAndReconnectsWithoutStartService() {
         TestContext context = new TestContext();
         HostServiceKeeper.connect(context);

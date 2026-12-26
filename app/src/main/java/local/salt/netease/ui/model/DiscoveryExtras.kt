@@ -40,3 +40,16 @@ fun DiscoverUiState.homePreviewSongGroups(): List<List<SongUi>> =
 
 fun DiscoverUiState.homePreviewAlbumGroups(): List<List<AlbumUi>> =
     homeNewAlbums.distinctBy { it.id }.take(9).chunked(3)
+
+
+/** Three columns in service order; do not add invisible duplicate or fake rows. */
+fun List<PlaylistUi>.playlistGridRows(): List<List<PlaylistUi>> =
+    filter { it.id > 0 }.distinctBy { it.id }.chunked(3)
+
+data class RankingPreviewGroups(val withPreview: List<PlaylistUi>, val withoutPreview: List<PlaylistUi>)
+
+fun List<PlaylistUi>.rankingPreviewGroups(): RankingPreviewGroups {
+    val (withPreview, withoutPreview) = filter { it.id > 0 }.distinctBy { it.id }
+        .partition { it.rankingPreview.isNotEmpty() }
+    return RankingPreviewGroups(withPreview, withoutPreview)
+}

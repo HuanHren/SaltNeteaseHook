@@ -16,6 +16,9 @@ import java.util.LinkedHashMap;
 import java.util.Collections;
 
 import local.salt.netease.playback.QueueSnapshot;
+import local.salt.netease.host.NativeSidebarPreferences;
+import local.salt.netease.host.OutputProtectionPreferences;
+import local.salt.netease.audio.FdTracePreferences;
 
 /** In-memory, read-only queue manifests. URI grants are issued per host and request. */
 public final class QueueManifestProvider extends ContentProvider {
@@ -56,6 +59,36 @@ public final class QueueManifestProvider extends ContentProvider {
     @Override
     public boolean onCreate() {
         return true;
+    }
+
+    @Override
+    public Bundle call(String method, String arg, Bundle extras) {
+        if (NativeSidebarPreferences.READ_METHOD.equals(method)) {
+            HandoffCallerPolicy.requireHostOrModule(getContext());
+            if (arg != null || extras != null) {
+                throw new IllegalArgumentException("Unexpected native sidebar request arguments");
+            }
+            Bundle result = new Bundle();
+            result.putBoolean(NativeSidebarPreferences.REQUESTED_KEY,
+                    NativeSidebarPreferences.requested(getContext()));
+            return result;
+        }
+        if (OutputProtectionPreferences.READ_METHOD.equals(method)) {
+            HandoffCallerPolicy.requireHostOrModule(getContext());
+            if (arg != null || extras != null) {
+                throw new IllegalArgumentException("Unexpected output protection arguments");
+            }
+            Bundle result = new Bundle();
+            result.putBoolean(OutputProtectionPreferences.REQUESTED_KEY,
+                    OutputProtectionPreferences.requested(getContext()));
+            return result;
+        }
+        if (FdTracePreferences.READ_METHOD.equals(method)) {
+            HandoffCallerPolicy.requireHostOrModule(getContext());
+            if (arg != null || extras != null) throw new IllegalArgumentException("Unexpected descriptor trace arguments");
+            return FdTracePreferences.readConfig(getContext());
+        }
+        return super.call(method, arg, extras);
     }
 
     @Override

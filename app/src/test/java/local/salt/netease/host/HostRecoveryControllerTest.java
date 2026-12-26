@@ -97,6 +97,54 @@ public class HostRecoveryControllerTest {
     }
 
     @Test
+    public void optionalStallProtectionRequestsPauseOnceAndWaitsForObservedPause() {
+        java.util.concurrent.atomic.AtomicLong elapsed = new java.util.concurrent.atomic.AtomicLong();
+        controller = new HostRecoveryController(host, elapsed::get);
+        controller.setOutputProtectionEnabled(true);
+        submitAndPublishPlaying(snapshot);
+        for (int i = 0; i <= 4; i++) {
+            elapsed.set(i * 1000L);
+            host.publishPlayback(snapshot, true, false, false, 2000L + i * 1000L);
+            controller.onHostPlaybackChanged();
+            if (i < 4) assertEquals(0, host.pauses);
+        }
+        assertEquals(1, host.pauses);
+        assertEquals(PlaybackState.OUTPUT_UNCONFIRMED, last().getState());
+        assertTrue(last().getReason().contains("暂停"));
+        elapsed.set(6000L);
+        host.publishPlayback(snapshot, true, false, false, 8000L);
+        controller.onHostPlaybackChanged();
+        assertEquals(1, host.pauses);
+        host.publishPaused(snapshot);
+        controller.onHostPlaybackChanged();
+        assertEquals(PlaybackState.PAUSED, last().getState());
+        assertEquals(1, host.submissions.size());
+    }
+
+    @Test
+    public void defaultProtectionNeverPausesAndNativeBufferingRemainsNative() {
+        java.util.concurrent.atomic.AtomicLong elapsed = new java.util.concurrent.atomic.AtomicLong();
+        controller = new HostRecoveryController(host, elapsed::get);
+        submitAndPublishPlaying(snapshot);
+        for (int i = 0; i <= 5; i++) {
+            elapsed.set(i * 1000L);
+            host.publishPlayback(snapshot, true, false, false, 2000L + i * 1000L);
+            controller.onHostPlaybackChanged();
+        }
+        assertEquals(0, host.pauses);
+        controller.setOutputProtectionEnabled(true);
+        host.publishPlaying(snapshot);
+        controller.onHostPlaybackChanged();
+        for (int i = 0; i <= 6; i++) {
+            elapsed.set(8000L + i * 1000L);
+            host.publishPlayback(snapshot, true, false, true, 9000L + i * 1000L);
+            controller.onHostPlaybackChanged();
+        }
+        assertEquals(0, host.pauses);
+        assertEquals(PlaybackState.BUFFERING, last().getState());
+    }
+
+    @Test
     public void hostStateLossAndControllerRestartRequireFreshConfirmation() {
         submitAndPublishPlaying(snapshot);
         Object oldController = host.controller;
@@ -287,6 +335,30 @@ public class HostRecoveryControllerTest {
         assertEquals(1, host.pauses);
         assertEquals(beforeCancel, receipts.size());
         assertEquals(0, count(PlaybackState.PAUSED));
+    }
+
+    @Test public void descriptorTraceRequiresMatchingCurrentAndClearsOnReplacementOrCancel() {
+        submit(snapshot);
+        host.publishQueue(snapshot);
+        controller.onHostQueueChanged();
+        assertEquals(null, host.descriptorEntry);
+        host.publishPlaying(snapshot);
+        controller.onHostPlaybackChanged();
+        assertEquals(snapshot.getStartEntryId(), host.descriptorEntry);
+        assertEquals(snapshot.getQueueId(), host.descriptorQueue);
+        HostStateSnapshot before = host.state;
+        host.state = new HostStateSnapshot(before.normalSongIds, before.activeSongId, "stale",
+                true, true, false, 2000L);
+        controller.onHostPlaybackChanged();
+        assertEquals(null, host.descriptorEntry);
+        host.publishPlaying(snapshot);
+        controller.onHostPlaybackChanged();
+        assertEquals(snapshot.getStartEntryId(), host.descriptorEntry);
+        host.publishExternalQueue();
+        controller.onHostQueueChanged();
+        assertEquals(null, host.descriptorEntry);
+        controller.cancel(snapshot.getRequestId());
+        assertEquals(null, host.descriptorQueue);
     }
 
     private void submitAndPublishPlaying(QueueSnapshot value) {
