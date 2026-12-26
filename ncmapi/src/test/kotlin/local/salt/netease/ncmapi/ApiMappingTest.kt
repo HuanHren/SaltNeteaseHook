@@ -33,6 +33,28 @@ import org.junit.Test
 import kotlin.test.assertFailsWith
 
 class ApiMappingTest {
+    @Test fun sparseAlbumFieldsResolveOnlyCompatibleArtwork() = runTest {
+        val songs = RecommendApi(mockTransport(MockEngine {
+            respond("""{"code":200,"data":{"dailySongs":[
+                {"id":9,"al":{"id":7,"picUrl":"null"},"album":{"id":7,"picUrl":"//p2.music.126.net/a.jpg"}},
+                {"id":10,"al":{"id":8},"album":{"id":7,"picUrl":"//p2.music.126.net/b.jpg"}},
+                {"id":11,"al":{"picUrl":"null","blurPicUrl":"//p2.music.126.net/c.jpg"}}
+            ]}}""")
+        })).dailySongs()
+        assertEquals("https://p2.music.126.net/a.jpg", songs[0].album?.pictureUrl)
+        assertNull(songs[1].album?.pictureUrl)
+        assertEquals("https://p2.music.126.net/c.jpg", songs[2].album?.pictureUrl)
+    }
+
+    @Test fun metadataOnlyEnhancedLyricsAllowPlainTimedFallback() = runTest {
+        val api = LyricApi(mockTransport(MockEngine { request ->
+            if (request.url.encodedPath.endsWith("/v1")) respond(
+                """{"code":200,"lrc":{"lyric":"[00:00.000] "},"yrc":{"lyric":"{metadata}"}}""")
+            else respond("""{"code":200,"lrc":{"lyric":"[00:01]fixture"}}""")
+        }))
+        assertEquals("[00:01]fixture", api.getEnhanced(7).original)
+    }
+
     @Test
     fun dailyAndFmCoversCanLoadWithoutCleartextTraffic() = runTest {
         val api = RecommendApi(mockTransport(MockEngine { request ->

@@ -26,7 +26,7 @@ public class LyricApi internal constructor(private val transport: NcmTransport) 
             if (error.kind != NcmException.Kind.NOT_FOUND) throw error
             return get(songId)
         }
-        if (lyric.original.isNullOrBlank() && lyric.yrc.isNullOrBlank()) return get(songId)
+        if (!lyric.original.hasLyricText() && !lyric.yrc.hasLyricText()) return get(songId)
         return lyric
     }
 
@@ -105,4 +105,11 @@ public class LyricApi internal constructor(private val transport: NcmTransport) 
             yrcVersion = body.obj("yrc")?.int("version"),
         )
     }
+}
+
+private val timingTags = Regex("""\[[0-9:.,]+]|\([0-9]+,[0-9]+,[0-9]+\)""")
+
+private fun String?.hasLyricText(): Boolean = this != null && lineSequence().any { line ->
+    val text = line.trim().removePrefix("\uFEFF")
+    !text.startsWith("{") && timingTags.replace(text, "").isNotBlank()
 }

@@ -43,7 +43,7 @@ internal fun JsonObject.objects(name: String): List<JsonObject> =
 internal fun JsonElement?.asObject(): JsonObject? = this as? JsonObject
 
 private fun JsonObject.artwork(vararg fields: String): String? {
-    val value = fields.firstNotNullOfOrNull { string(it)?.trim()?.takeIf(String::isNotEmpty) }
+    val value = fields.firstNotNullOfOrNull { string(it)?.trim()?.takeIf { value -> value.isNotEmpty() && !value.equals("null", true) } }
         ?: return null
     return when {
         value.startsWith("http://", ignoreCase = true) -> "https://" + value.substring(7)
@@ -104,9 +104,13 @@ internal fun songFrom(
     val parsedAlbum = albumJson?.let(::albumFrom)
     val albumName = parsedAlbum?.name?.takeIf { it.isNotBlank() }
         ?: json.string("album").orEmpty()
+    val fallbackPicture = rootPicture ?: json.obj("album")?.takeIf {
+        val id = parsedAlbum?.id ?: 0L
+        id <= 0 || it.long("id") == id
+    }?.artwork("picUrl", "blurPicUrl", "coverImgUrl")
     val album = when {
-        parsedAlbum != null && parsedAlbum.pictureUrl == null && rootPicture != null ->
-            parsedAlbum.copy(pictureUrl = rootPicture)
+        parsedAlbum != null && parsedAlbum.pictureUrl == null && fallbackPicture != null ->
+            parsedAlbum.copy(pictureUrl = fallbackPicture)
         parsedAlbum != null -> parsedAlbum
         albumName.isNotBlank() || rootPicture != null -> Album(
             id = 0,

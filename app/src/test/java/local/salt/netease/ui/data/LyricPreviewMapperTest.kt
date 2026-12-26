@@ -18,6 +18,13 @@ class LyricPreviewMapperTest {
         playable = true,
     )
 
+    @Test fun blankWordTrackCannotHideValidTimedLyrics() {
+        val preview = toLyricPreviewUi(song, Lyric(
+            songId = song.songId, original = "[00:01]fixture", yrc = "[0,100](0,100,0) ",
+        ))
+        assertEquals("fixture", preview.lines.single().text)
+    }
+
     @Test
     fun validYrcSurvivesMalformedLrc() {
         val preview = toLyricPreviewUi(song, Lyric(

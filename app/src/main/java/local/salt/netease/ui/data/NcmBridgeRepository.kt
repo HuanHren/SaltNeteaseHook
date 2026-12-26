@@ -694,7 +694,7 @@ internal fun toLyricPreviewUi(
     val originalDocument = parseLrcOrEmpty(song, lyric.original)
     val rawYrc = lyric.yrc
     val yrcDocument = if (rawYrc.isNullOrBlank()) null else parseYrcOrNull(song, rawYrc)
-    val usesYrc = yrcDocument != null && yrcDocument.lines.isNotEmpty()
+    val usesYrc = yrcDocument != null && yrcDocument.lines.any { it.text.isNotBlank() }
     val mainDocument = if (usesYrc) requireNotNull(yrcDocument) else originalDocument
     val translatedRaw = if (usesYrc && !lyric.yrcTranslated.isNullOrBlank()) {
         lyric.yrcTranslated
