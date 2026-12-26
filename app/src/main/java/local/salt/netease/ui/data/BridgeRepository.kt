@@ -16,10 +16,28 @@ import local.salt.netease.ui.model.UiSettings
 import local.salt.netease.playback.PlaybackState
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import local.salt.netease.ncmapi.session.SessionInfo
 
 /** UI-facing facade. Netease protocol, audio delivery and host IPC remain behind this boundary. */
 private val AnonymousSessionScope: StateFlow<SessionInfo> = MutableStateFlow(SessionInfo())
+
+/** AccountUi can stay equal across a new login. Reset even when only the session changes. */
+internal data class LibraryIdentity(val userId: Long?, val session: SessionInfo) {
+    // During login the session changes before the profile is available. Clear old data
+    // immediately, but do not request private lists for a mismatched pair.
+    val ready: Boolean get() = if (session.loggedIn) userId != null && userId == session.accountId
+        else userId == null || session == SessionInfo()
+}
+
+internal fun BridgeRepository.libraryIdentity() = LibraryIdentity(account.value?.userId, accountSessions.value)
+
+internal fun BridgeRepository.libraryIdentities() =
+    account.combine(accountSessions) { profile, session -> LibraryIdentity(profile?.userId, session) }
+        .filter { it == libraryIdentity() }
+        .distinctUntilChanged()
 
 interface BridgeRepository {
     /** Credential-free identity, including re-login of the same account. */
@@ -106,6 +124,10 @@ interface BridgeRepository {
     suspend fun setAlbumCollection(id: Long, subscribed: Boolean, scope: SessionInfo) { throw UnsupportedOperationException("Collection unavailable") }
 
     suspend fun setLiked(song: SongUi, liked: Boolean)
+    suspend fun setLiked(song: SongUi, liked: Boolean, expected: SessionInfo) {
+        check(accountSessions.value == expected) { "登录状态已变化，请重新确认" }
+        setLiked(song, liked)
+    }
     suspend fun songMetadata(song: SongUi): local.salt.netease.ui.model.SongMetadataUi =
         local.salt.netease.ui.model.SongMetadataUi(song)
     suspend fun chorusSegment(song: SongUi): local.salt.netease.ncmapi.model.ChorusSegment? =

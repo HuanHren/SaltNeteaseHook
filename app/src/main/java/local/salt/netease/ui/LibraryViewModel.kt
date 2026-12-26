@@ -10,6 +10,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import local.salt.netease.ui.data.BridgeRepository
 import local.salt.netease.ui.data.ErrorMapper
+import local.salt.netease.ui.data.LibraryIdentity
+import local.salt.netease.ui.data.libraryIdentities
+import local.salt.netease.ui.data.libraryIdentity
 import local.salt.netease.ui.model.LibrarySort
 import local.salt.netease.ui.model.LibraryUiState
 import local.salt.netease.ui.model.PlaylistDetailUi
@@ -24,23 +27,21 @@ class LibraryViewModel(
     private var refreshGeneration = 0L
     private var detailGeneration = 0L
     private var collectionGeneration = 0L
-    private var requestedAccount: Long? = null
-    private var initialized = false
+    private var requestedAccount: LibraryIdentity? = null
     private val likeGenerations = mutableMapOf<Long, Long>()
     private var pendingWrites = 0
 
     init {
         viewModelScope.launch {
-            repository.account.collect { account ->
-                if (!initialized || requestedAccount != account?.userId) {
-                    initialized = true
-                    requestedAccount = account?.userId
-                    likeGenerations.clear()
-                    detailGeneration++
-                    collectionGeneration++
-                    mutableState.value = LibraryUiState(handoff = mutableState.value.handoff)
-                    refresh()
-                }
+            repository.libraryIdentities().collect { identity ->
+                requestedAccount = identity
+                likeGenerations.clear()
+                pendingWrites = 0
+                refreshGeneration++
+                detailGeneration++
+                collectionGeneration++
+                mutableState.value = LibraryUiState(handoff = mutableState.value.handoff)
+                if (identity.ready) refresh()
             }
         }
         viewModelScope.launch {
@@ -51,6 +52,7 @@ class LibraryViewModel(
     }
 
     fun refresh() {
+        if (!repository.libraryIdentity().ready) return
         val request = ++refreshGeneration
         mutableState.value = mutableState.value.copy(loading = true, error = null)
         viewModelScope.launch {
@@ -151,8 +153,12 @@ class LibraryViewModel(
 
     fun playFrom(songs: List<SongUi>, startIndex: Int) {
         if (songs.isEmpty() || startIndex !in songs.indices) return
+        val identity = requestedAccount ?: repository.libraryIdentity()
+        if (!identity.ready) return
         viewModelScope.launch {
+            if (identity != repository.libraryIdentity()) return@launch
             val result = runCatching { repository.playQueue(songs, startIndex) }
+            if (identity != repository.libraryIdentity()) return@launch
             mutableState.value = mutableState.value.copy(
                 detailError = result.exceptionOrNull()?.let(ErrorMapper::message),
             )
@@ -160,6 +166,8 @@ class LibraryViewModel(
     }
 
     fun toggleLiked(song: SongUi) {
+        val identity = requestedAccount ?: repository.libraryIdentity()
+        if (!identity.ready || identity != repository.libraryIdentity()) return
         val id = song.songId
         val previous = mutableState.value.likedIds.contains(id) || song.liked == true
         val target = !previous
@@ -167,8 +175,8 @@ class LibraryViewModel(
         likeGenerations[id] = generation
         applyLiked(song, target)
         viewModelScope.launch {
-            val result = runCatching { repository.setLiked(song, target) }
-            if (likeGenerations[id] != generation) return@launch
+            val result = runCatching { repository.setLiked(song, target, identity.session) }
+            if (identity != repository.libraryIdentity() || likeGenerations[id] != generation) return@launch
             if (result.isFailure) {
                 applyLiked(song, previous)
                 mutableState.value = mutableState.value.copy(
@@ -247,7 +255,7 @@ class LibraryViewModel(
     fun captureAccountScope() = repository.captureAccountScope()
 
     fun updateCollection(kind: String, id: Long, subscribe: Boolean, scope: local.salt.netease.ncmapi.session.SessionInfo?) {
-        val user = scope?.accountId ?: return
+        if (scope?.accountId == null) return
         if (scope != repository.captureAccountScope()) return
         if (id <= 0 || mutableState.value.operationPending) return
         performWrite {
@@ -258,7 +266,7 @@ class LibraryViewModel(
                     else -> error("Unknown collection")
                 }
             }
-            if (repository.account.value?.userId != user) return@performWrite
+            if (repository.captureAccountScope() != scope) return@performWrite
             mutableState.value = mutableState.value.copy(collectionError = result.exceptionOrNull()?.let(ErrorMapper::message))
             if (result.isSuccess) loadCollection(kind)
         }
@@ -266,7 +274,7 @@ class LibraryViewModel(
 
     fun updatePlaylistField(field: String, value: String, scope: local.salt.netease.ncmapi.session.SessionInfo?) {
         val detail = mutableState.value.detail ?: return
-        val account = scope?.accountId ?: return
+        if (scope?.accountId == null) return
         if (scope != repository.captureAccountScope()) return
         val id = detail.playlist.id
         if (id <= 0 || !detail.playlist.createdByMe || mutableState.value.operationPending) return
@@ -293,7 +301,7 @@ class LibraryViewModel(
                     else -> error("Unknown playlist field")
                 }
             }
-            if (repository.account.value?.userId != account) return@performWrite
+            if (repository.captureAccountScope() != scope) return@performWrite
             mutableState.value = mutableState.value.copy(detailError = result.exceptionOrNull()?.let(ErrorMapper::message))
             if (result.isSuccess) {
                 if (mutableState.value.detail?.playlist?.id == id) openPlaylist(id)
@@ -304,8 +312,9 @@ class LibraryViewModel(
 
     fun createPlaylist(name: String) {
         if (name.isBlank()) return
-        performWrite {
+        performWrite { identity ->
             val result = runCatching { repository.createPlaylist(name) }
+            if (identity != repository.libraryIdentity()) return@performWrite
             mutableState.value = mutableState.value.copy(
                 detailError = result.exceptionOrNull()?.let(ErrorMapper::message),
             )
@@ -314,8 +323,9 @@ class LibraryViewModel(
     }
 
     fun deletePlaylist(id: Long) {
-        performWrite {
+        performWrite { identity ->
             val result = runCatching { repository.deletePlaylist(id) }
+            if (identity != repository.libraryIdentity()) return@performWrite
             mutableState.value = mutableState.value.copy(
                 detail = if (mutableState.value.detail?.playlist?.id == id) null else mutableState.value.detail,
                 detailError = result.exceptionOrNull()?.let(ErrorMapper::message),
@@ -325,8 +335,9 @@ class LibraryViewModel(
     }
 
     fun setSubscribed(id: Long, subscribed: Boolean) {
-        performWrite {
+        performWrite { identity ->
             val result = runCatching { repository.setPlaylistSubscribed(id, subscribed) }
+            if (identity != repository.libraryIdentity()) return@performWrite
             mutableState.value = mutableState.value.copy(
                 detailError = result.exceptionOrNull()?.let(ErrorMapper::message),
             )
@@ -336,8 +347,9 @@ class LibraryViewModel(
 
     fun addSongs(id: Long, songs: List<SongUi>) {
         if (songs.isEmpty()) return
-        performWrite {
+        performWrite { identity ->
             val result = runCatching { repository.addSongsToPlaylist(id, songs) }
+            if (identity != repository.libraryIdentity()) return@performWrite
             mutableState.value = mutableState.value.copy(
                 detailError = result.exceptionOrNull()?.let(ErrorMapper::message),
             )
@@ -347,11 +359,15 @@ class LibraryViewModel(
 
     fun removeSongs(id: Long, songs: List<SongUi>) {
         if (songs.isEmpty()) return
-        performWrite {
+        performWrite { identity ->
             if (id == LIKED_PLAYLIST_ID) {
                 val result = runCatching {
-                    songs.forEach { song -> repository.setLiked(song, false) }
+                    for (song in songs) {
+                        if (identity != repository.libraryIdentity()) return@performWrite
+                        repository.setLiked(song, false, identity.session)
+                    }
                 }
+                if (identity != repository.libraryIdentity()) return@performWrite
                 if (result.isSuccess) {
                     songs.forEach { applyLiked(it, false) }
                     openLiked()
@@ -362,6 +378,7 @@ class LibraryViewModel(
                 }
             } else {
                 val result = runCatching { repository.removeSongsFromPlaylist(id, songs) }
+                if (identity != repository.libraryIdentity()) return@performWrite
                 mutableState.value = mutableState.value.copy(
                     detailError = result.exceptionOrNull()?.let(ErrorMapper::message),
                 )
@@ -370,15 +387,19 @@ class LibraryViewModel(
         }
     }
 
-    private fun performWrite(block: suspend () -> Unit) {
+    private fun performWrite(block: suspend (LibraryIdentity) -> Unit) {
+        val identity = requestedAccount ?: repository.libraryIdentity()
+        if (!identity.ready || identity != repository.libraryIdentity()) return
         pendingWrites++
         mutableState.value = mutableState.value.copy(operationPending = true)
         viewModelScope.launch {
             try {
-                block()
+                if (identity == repository.libraryIdentity()) block(identity)
             } finally {
-                pendingWrites--
-                mutableState.value = mutableState.value.copy(operationPending = pendingWrites > 0)
+                if (identity == repository.libraryIdentity()) {
+                    pendingWrites--
+                    mutableState.value = mutableState.value.copy(operationPending = pendingWrites > 0)
+                }
             }
         }
     }

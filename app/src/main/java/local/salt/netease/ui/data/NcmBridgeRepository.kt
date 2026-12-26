@@ -466,7 +466,12 @@ class NcmBridgeRepository private constructor(
     override suspend fun setAlbumCollection(id: Long, subscribed: Boolean, scope: SessionInfo) = client.playlists.setAlbumSubscribed(id, subscribed, scope)
 
     override suspend fun setLiked(song: SongUi, liked: Boolean) {
-        client.userActions.setLiked(song.songId, liked, song.durationMs)
+        setLiked(song, liked, checkNotNull(captureAccountScope()) { "请先登录网易云账号" })
+    }
+
+    override suspend fun setLiked(song: SongUi, liked: Boolean, expected: SessionInfo) {
+        check(expected == captureAccountScope()) { "账号已变化或未登录，请重新确认" }
+        client.userActions.setLiked(song.songId, liked, song.durationMs, expected)
     }
 
     override suspend fun songMetadata(song: SongUi): local.salt.netease.ui.model.SongMetadataUi {

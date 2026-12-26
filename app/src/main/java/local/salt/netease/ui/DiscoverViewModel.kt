@@ -10,6 +10,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.supervisorScope
 import local.salt.netease.ui.data.BridgeRepository
 import local.salt.netease.ui.data.ErrorMapper
+import local.salt.netease.ui.data.LibraryIdentity
+import local.salt.netease.ui.data.libraryIdentities
+import local.salt.netease.ui.data.libraryIdentity
 import local.salt.netease.ui.model.DiscoverUiState
 import local.salt.netease.ui.model.DiscoveryExtras
 import local.salt.netease.ui.model.DiscoverySection
@@ -23,8 +26,7 @@ class DiscoverViewModel(
     private val mutableState = MutableStateFlow(DiscoverUiState())
     val state: StateFlow<DiscoverUiState> = mutableState.asStateFlow()
     private var generation = 0L
-    private var requestedAccount: Long? = null
-    private var initialized = false
+    private var requestedAccount: LibraryIdentity? = null
     private var roamGeneration = 0L
     private var personalFmGeneration = 0L
     private var dailyGeneration = 0L
@@ -34,19 +36,16 @@ class DiscoverViewModel(
 
     init {
         viewModelScope.launch {
-            repository.account.collect { account ->
-                if (!initialized || requestedAccount != account?.userId) {
-                    generation++
-                    dailyGeneration++
-                    extraGeneration++
-                    previewGeneration++
-                    roamGeneration++
-                    personalFmGeneration++
-                    initialized = true
-                    requestedAccount = account?.userId
-                    mutableState.value = DiscoverUiState(handoff = mutableState.value.handoff)
-                    refresh()
-                }
+            repository.libraryIdentities().collect { identity ->
+                generation++
+                dailyGeneration++
+                extraGeneration++
+                previewGeneration++
+                roamGeneration++
+                personalFmGeneration++
+                requestedAccount = identity
+                mutableState.value = DiscoverUiState(handoff = mutableState.value.handoff)
+                if (identity.ready) refresh()
             }
         }
         viewModelScope.launch {
@@ -57,24 +56,18 @@ class DiscoverViewModel(
     }
 
     fun refresh() {
+        if (!repository.libraryIdentity().ready) return
         refreshHomeNewMusic()
         val request = ++generation
-        val dailyRequest = ++dailyGeneration
-        mutableState.value = mutableState.value.copy(
-            dailyLoading = true,
-            dailyFeedbackPending = false,
-            dailyError = null,
-            recommendationError = null,
-        )
+        if (!mutableState.value.dailyFeedbackPending) loadDaily(manual = false)
+        mutableState.value = mutableState.value.copy(recommendationError = null)
         viewModelScope.launch {
             supervisorScope {
-                val daily = async { runCatching { repository.dailySongs() } }
                 val recommended = async { runCatching { repository.recommendedPlaylists() } }
                 val hot = async { runCatching { repository.hotPlaylists() } }
                 val rankings = async { runCatching { repository.rankings() } }
                 val recentPlays = async { runCatching { repository.recentPlays() } }
                 val recentSelections = async { runCatching { repository.recentSelections() } }
-                val dailyResult = daily.await()
                 val recommendedResult = recommended.await()
                 val hotResult = hot.await()
                 val rankingsResult = rankings.await()
@@ -91,15 +84,12 @@ class DiscoverViewModel(
                     error?.let { "$section：${ErrorMapper.discoveryListMessage(it)}" }
                 }
                 mutableState.value = mutableState.value.copy(
-                    dailySongs = if (dailyRequest == dailyGeneration) dailyResult.getOrNull() ?: mutableState.value.dailySongs else mutableState.value.dailySongs,
                     recommended = recommendedResult.getOrNull() ?: mutableState.value.recommended,
                     hot = hotResult.getOrNull() ?: mutableState.value.hot,
                     rankings = rankingsResult.getOrNull() ?: mutableState.value.rankings,
                     recentPlays = recentPlaysResult.getOrNull() ?: mutableState.value.recentPlays,
                     recentSelections = recentSelectionsResult.getOrNull()
                         ?: mutableState.value.recentSelections,
-                    dailyLoading = if (dailyRequest == dailyGeneration) false else mutableState.value.dailyLoading,
-                    dailyError = if (dailyRequest == dailyGeneration) dailyResult.exceptionOrNull()?.let(ErrorMapper::discoveryListMessage) else mutableState.value.dailyError,
                     recommendationError = errors.takeIf { it.isNotEmpty() }?.joinToString("\n"),
                 )
             }
@@ -128,6 +118,7 @@ class DiscoverViewModel(
     }
 
     fun loadRoam() {
+        if (!repository.libraryIdentity().ready) return
         if (mutableState.value.roamLoading) return
         val request = ++roamGeneration
         mutableState.value = mutableState.value.copy(roamLoading = true)
@@ -150,6 +141,7 @@ class DiscoverViewModel(
     }
 
     fun loadPersonalFm() {
+        if (!repository.libraryIdentity().ready) return
         if (mutableState.value.personalFmLoading || mutableState.value.fmTrashPending) return
         val request = ++personalFmGeneration
         mutableState.value = mutableState.value.copy(personalFmLoading = true, personalFmError = null)
@@ -192,11 +184,18 @@ class DiscoverViewModel(
     }
 
     fun refreshDaily() {
+        if (!repository.libraryIdentity().ready) return
         if (mutableState.value.dailyLoading || mutableState.value.dailyFeedbackPending) return
+        loadDaily(manual = true)
+    }
+
+    private fun loadDaily(manual: Boolean) {
         val request = ++dailyGeneration
         mutableState.value = mutableState.value.copy(dailyLoading = true, dailyError = null)
         viewModelScope.launch {
-            val result = runCatching { repository.refreshDailySongs() }
+            val result = runCatching {
+                if (manual) repository.refreshDailySongs() else repository.dailySongs()
+            }
             if (request != dailyGeneration) return@launch
             mutableState.value = mutableState.value.copy(
                 dailySongs = result.getOrNull() ?: mutableState.value.dailySongs,
@@ -284,22 +283,17 @@ class DiscoverViewModel(
 
     fun playSong(song: SongUi) {
         if (!song.playable) return
-        val accountId = requestedAccount
-        viewModelScope.launch {
-            val result = runCatching { repository.playQueue(listOf(song), 0) }
-            if (requestedAccount != accountId) return@launch
-            mutableState.value = mutableState.value.copy(
-                playbackError = result.exceptionOrNull()?.let(ErrorMapper::message),
-            )
-        }
+        playFrom(listOf(song), 0)
     }
 
     fun playFrom(songs: List<SongUi>, startIndex: Int) {
         if (songs.isEmpty() || startIndex !in songs.indices) return
-        val accountId = requestedAccount
+        val identity = requestedAccount ?: repository.libraryIdentity()
+        if (!identity.ready) return
         viewModelScope.launch {
+            if (identity != repository.libraryIdentity()) return@launch
             val result = runCatching { repository.playQueue(songs, startIndex) }
-            if (requestedAccount != accountId) return@launch
+            if (identity != repository.libraryIdentity()) return@launch
             mutableState.value = mutableState.value.copy(
                 playbackError = result.exceptionOrNull()?.let(ErrorMapper::message),
             )

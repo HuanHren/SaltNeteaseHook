@@ -11,6 +11,7 @@ import local.salt.netease.ncmapi.internal.objects
 import local.salt.netease.ncmapi.internal.songFrom
 import local.salt.netease.ncmapi.model.PlayRecord
 import local.salt.netease.ncmapi.model.PlayRecordType
+import local.salt.netease.ncmapi.session.SessionInfo
 import local.salt.netease.ncmapi.transport.NcmRequest
 import local.salt.netease.ncmapi.transport.NcmTransport
 
@@ -37,12 +38,19 @@ public class UserActionApi internal constructor(
     private val transport: NcmTransport,
     private val playbackReports: PlaybackReportGateway,
 ) {
-    public suspend fun setLiked(songId: Long, liked: Boolean, songDurationMs: Long = 0) {
+    public suspend fun setLiked(songId: Long, liked: Boolean, songDurationMs: Long = 0) =
+        setLiked(songId, liked, songDurationMs, null)
+
+    public suspend fun setLiked(songId: Long, liked: Boolean, songDurationMs: Long,
+                                expected: SessionInfo?) {
         require(songId > 0 && songDurationMs >= 0)
+        require(expected == null || (expected.loggedIn && expected.accountId != null))
         transport.request(
             NcmRequest(
                 path = "/weapi/radio/like",
                 maxRetries = 0,
+                expectedAccountId = expected?.accountId,
+                expectedGeneration = expected?.generation,
                 data = mapOf(
                     "alg" to "itembased",
                     "trackId" to songId.toString(),

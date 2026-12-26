@@ -7,10 +7,29 @@ import local.salt.netease.ncmapi.api.RecommendApi
 import local.salt.netease.ncmapi.api.UnsupportedPlaybackReportGateway
 import local.salt.netease.ncmapi.api.UserActionApi
 import local.salt.netease.ncmapi.model.PlayRecordType
+import local.salt.netease.ncmapi.error.NcmException
+import local.salt.netease.ncmapi.session.SessionInfo
 import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class RecommendUserActionTest {
+    @Test fun likeRequiresOriginalAccountAndGenerationBeforeAnyRequest() = runTest {
+        var calls = 0
+        mockTransport(MockEngine {
+            calls++
+            respond("""{"code":200}""")
+        }).use { transport ->
+            val actions = UserActionApi(transport, UnsupportedPlaybackReportGateway)
+            for (stale in listOf(SessionInfo(42, 0, true), SessionInfo(43, 1, true))) {
+                val result = runCatching { actions.setLiked(3, false, 1000, stale) }
+                assertEquals(NcmException.Kind.STALE_ACCOUNT, (result.exceptionOrNull() as? NcmException)?.kind)
+            }
+            assertEquals(0, calls)
+            actions.setLiked(3, true, 1000, SessionInfo(42, 1, true))
+            assertEquals(1, calls)
+        }
+    }
+
     @Test
     fun recommendationsLikesAndRealPlayRecordEndpointAreMapped() = runTest {
         val transport = mockTransport(MockEngine { request ->
