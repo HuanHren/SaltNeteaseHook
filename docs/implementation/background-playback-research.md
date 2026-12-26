@@ -1,4 +1,7 @@
 # Background playback under the default battery policy (research)
+
+> 以下为早期研究记录。beta.15 的缓冲、租约、后台观测结果和限制已单独记录。详见[测试版验收记录](../reviews/test24-device.md)。
+
 Baseline published beta.8, production tree 25d3fa08e14c5425ceb917772cb45a93c74ee1fd.
 User reported background silence with transport stopped while player position kept advancing;
 only changing the bridge (not Salt Player) to unrestricted resolved the observed behavior.

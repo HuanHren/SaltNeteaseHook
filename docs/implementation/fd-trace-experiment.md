@@ -1,5 +1,8 @@
 # FD correlation diagnosis (default off, 13.1.0 exact APK)
 
+> 以下为 beta.14 的观察方案。beta.15 将精确 APK 的解码归属核对与日志开关分离。诊断日志默认关闭，仅由真实解码器与活动队列共同确认的仍存活代理可以预读。详见[测试版验收记录](../reviews/test24-device.md)。
+
+
 This is an observer, not the read-ahead experiment, and does not call the read-ahead
 scheduler. No new media reads, buffering, download, playback, seek, reset, descriptor
 duplication or URI rewriting. The exact user-supplied APK SHA-256 and six public
