@@ -320,6 +320,51 @@ class HostArtworkBridgeEntryTest {
         }
     }
 
+    @Test fun coverReadBeforeReceiptWaitsForTheMatchingEntry() = race("advance")
+    @Test fun delayedCoverRejectsAnInterveningDifferentEntry() = race("skip")
+    @Test fun delayedCoverIsRevokedWithItsQueue() = race("revoke")
+    @Test fun delayedCoverRejectsAccountChange() = race("logout")
+
+    private fun race(action: String) = runBlocking {
+        val client = NeteaseClient.create(sessionStore = InMemorySessionStore(StoredSession(
+            accountId = 42, generation = 3, cookies = mapOf("MUSIC_U" to "synthetic-token"))))
+        val pool = Executors.newSingleThreadExecutor()
+        try {
+            client.session.initialize()
+            HostMetadataBridge.initialize(client)
+            val queue = fixtureQueue(3)
+            HostMetadataBridge.stage(queue, null)
+            val requests = AtomicInteger()
+            val started = CountDownLatch(1)
+            val pending = pool.submit(Callable {
+                val extras = fixtureRequest(queue, 1)
+                started.countDown()
+                HostMetadataBridge.read(extras) { uri ->
+                    requests.incrementAndGet()
+                    check(uri.path == "/fixture1.png")
+                    ArtworkResult(byteArrayOf(42), ArtworkOutcome.READY)
+                }?.getByteArray("bytes")
+            })
+            assertTrue(started.await(3, TimeUnit.SECONDS))
+            assertThrows(java.util.concurrent.TimeoutException::class.java) { pending.get(150, TimeUnit.MILLISECONDS) }
+            assertEquals(0, requests.get())
+            fun confirm(i: Int) = HostMetadataBridge.advance(queue.requestId, queue.queueId, queue.entries[i].entryId)
+            when (action) {
+                "advance" -> confirm(1)
+                "skip" -> { confirm(2); confirm(1) }
+                "revoke" -> { HostMetadataBridge.clear(); HostMetadataBridge.stage(queue, null); confirm(1) }
+                "logout" -> { client.session.clearLocal(); confirm(1) }
+            }
+            val result = pending.get(2, TimeUnit.SECONDS)
+            if (action == "advance") assertArrayEquals(byteArrayOf(42), result) else assertNull(result)
+            assertEquals(if (action == "advance") 1 else 0, requests.get())
+        } finally {
+            HostMetadataBridge.clear()
+            pool.shutdownNow()
+            client.close()
+        }
+    }
+
     private fun fixtureQueue(count: Int = 1): QueueSnapshot {
         val songs = (0 until count).map { i ->
             Song(90L + i, "Fixture", "Fixture", "Fixture", "https://p1.music.126.net/fixture$i.png",

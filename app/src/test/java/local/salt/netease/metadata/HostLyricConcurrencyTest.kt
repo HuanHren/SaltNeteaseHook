@@ -30,7 +30,10 @@ class HostLyricConcurrencyTest {
     @Test fun concurrentReadersReceiveIndependentCopiesFromOneLookup() = checkReaders(clear = false)
     @Test fun queueReleaseWakesDuplicateReaderAndRejectsLateResult() = checkReaders(clear = true)
 
-    private fun checkReaders(clear: Boolean) = runBlocking {
+    @Test fun lyricReadBeforeReceiptWaitsWithoutSendingAnEarlyRequest() =
+        checkReaders(clear = false, lateReceipt = true)
+
+    private fun checkReaders(clear: Boolean, lateReceipt: Boolean = false) = runBlocking {
         val requests = AtomicInteger()
         val entered = CountDownLatch(1)
         val release = CountDownLatch(1)
@@ -57,10 +60,13 @@ class HostLyricConcurrencyTest {
             client.session.initialize()
             HostMetadataBridge.initialize(client)
             val song = Song(90, "Fixture", "", "", "", 3000, 0, true)
-            val request = PlaybackRequest.create(listOf(song), 0, 3, "fixture")
-            val entry = QueueEntry.resolved(request.entries.single().entryId, song,
+            val songs = if (lateReceipt) listOf(Song(89, "First", "", "", "", 3000, 0, true), song) else listOf(song)
+            val request = PlaybackRequest.create(songs, 0, 3, "fixture")
+            val entry = QueueEntry.resolved(request.entries.last().entryId, song,
                 "content://local.salt.netease.audio/audio/90/synthetic", 100, null)
-            val queue = QueueSnapshot.prepare(request, listOf(entry))
+            val queue = QueueSnapshot.prepare(request, if (lateReceipt) listOf(
+                request.entries.first().withAudio("content://local.salt.netease.audio/audio/89/synthetic",100,null),
+                entry) else listOf(entry))
             HostMetadataBridge.stage(queue, false)
             fun read() = HostMetadataBridge.read(Bundle().apply {
                 putString("kind", "lyric")
@@ -71,6 +77,11 @@ class HostLyricConcurrencyTest {
                 putLong("epoch", queue.sessionEpoch)
             })?.getByteArray("bytes")
             val first = pool.submit(Callable { read() })
+            if (lateReceipt) {
+                assertThrows(TimeoutException::class.java) { first.get(150, TimeUnit.MILLISECONDS) }
+                assertEquals(0, requests.get())
+                HostMetadataBridge.advance(queue.requestId, queue.queueId, entry.entryId)
+            }
             assertTrue(entered.await(6, TimeUnit.SECONDS))
             val joining = CountDownLatch(1)
             val second = pool.submit(Callable { joining.countDown(); read() })

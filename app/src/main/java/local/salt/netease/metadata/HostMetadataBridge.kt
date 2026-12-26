@@ -70,6 +70,8 @@ object HostMetadataBridge {
         val prewarmTransport: ((URI) -> ArtworkResult)?) {
         var currentEntry = snapshot.entries[snapshot.startIndex].entryId
         var entryRevision = 0L
+        var nextReceipt = CompletableFuture<Unit>()
+        var receiptWaiters = 0
         val cache = mutableMapOf<String, ByteArray>()
         var lyricFlight: LyricFlight? = null
         val retryAfter = mutableMapOf<String, Long>()
@@ -121,6 +123,8 @@ object HostMetadataBridge {
     /** Caller holds the bridge monitor. Queued work is removed; a running socket may
      * not be interruptible, so its existing finite deadline and stale-result checks remain. */
     private fun cancelMetadata(state: Active) {
+        state.nextReceipt.complete(Unit)
+        state.nextReceipt = CompletableFuture()
         readyArtwork.value = null
         state.lyricFlight?.let { lookup ->
             state.lyricFlight = null
@@ -237,8 +241,9 @@ object HostMetadataBridge {
         val epoch = extras.getLong("epoch", -1)
         // Fixed reason tags only. Keep the authorization checks unchanged, including
         // exact request, queue, account generation, current entry and audio URI.
-        fun artOutcome(reason: String) {
+        fun outcome(reason: String) {
             if (kind == "art") recordArtworkOutcome(reason, startedNanos)
+            else Log.i("SaltNeteaseMetadata", "lyric outcome=$reason")
         }
         val state: Active
         val api: NeteaseClient
@@ -247,40 +252,65 @@ object HostMetadataBridge {
         var artworkFlight: ArtworkFlight? = null
         var lyricFlight: LyricFlight? = null
         var ownsLyric = false
+        val request = MetadataAccessKey(requestId, queueId, epoch, id, uri)
+        val expected: MetadataAccessKey
+        val signal: CompletableFuture<Unit>?
         synchronized(this) {
-            state = active ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
-            api = client ?: run { artOutcome("NO_ACTIVE_QUEUE"); return null }
-            val currentSession = api.session.state.value
+            state = active ?: run { outcome("NO_ACTIVE_QUEUE"); return null }
+            api = client ?: run { outcome("NO_ACTIVE_QUEUE"); return null }
             val entry = state.snapshot.findEntry(id) ?: run {
-                artOutcome("SESSION_OR_REQUEST_MISMATCH")
+                outcome("SESSION_OR_REQUEST_MISMATCH")
                 return null
             }
-            if (!authorized(state.account, currentSession,
-                    MetadataAccessKey(state.snapshot.requestId, state.snapshot.queueId, state.snapshot.sessionEpoch,
-                        state.currentEntry, entry.audioUri),
-                    MetadataAccessKey(requestId, queueId, epoch, id, uri))) {
-                // Only call this a current-entry race if all other authorization fields
-                // would have matched had this exact entry been current.
-                val sameAuthorizedRequest = authorized(state.account, currentSession,
-                    MetadataAccessKey(state.snapshot.requestId, state.snapshot.queueId, state.snapshot.sessionEpoch,
-                        id, entry.audioUri),
-                    MetadataAccessKey(requestId, queueId, epoch, id, uri))
-                artOutcome(if (sameAuthorizedRequest && state.currentEntry != id)
-                    "ENTRY_NOT_CURRENT" else "SESSION_OR_REQUEST_MISMATCH")
+            expected = MetadataAccessKey(state.snapshot.requestId, state.snapshot.queueId,
+                state.snapshot.sessionEpoch, id, entry.audioUri)
+            if (!authorized(state.account, api.session.state.value, expected, request)) {
+                outcome("SESSION_OR_REQUEST_MISMATCH")
                 return null
             }
             song = entry.song
-            revision = state.entryRevision
+            // Salt can publish B to its renderers before the receipt crosses Binder.
+            // Only one transition is admissible. No fetching until B is confirmed.
+            if (state.currentEntry != id) {
+                if (state.receiptWaiters >= 3) { outcome("RECEIPT_BUSY"); return null }
+                state.receiptWaiters++
+                signal = state.nextReceipt
+                revision = state.entryRevision + 1
+            } else {
+                signal = null
+                revision = state.entryRevision
+            }
+        }
+        if (signal != null) {
+            try {
+                signal.get(1400, TimeUnit.MILLISECONDS)
+            } catch (_: java.util.concurrent.TimeoutException) {
+                outcome("ENTRY_NOT_CURRENT")
+                return null
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                return null
+            } finally {
+                synchronized(this) { state.receiptWaiters-- }
+            }
+        }
+        synchronized(this) {
+            if (active !== state || client !== api || state.entryRevision != revision ||
+                state.currentEntry != id || !authorized(state.account, api.session.state.value, expected, request)) {
+                outcome("STALE")
+                return null
+            }
+            if (signal != null) outcome("RECEIPT_MATCHED")
             state.cache[kind]?.let {
-                artOutcome("CACHE_HIT")
+                outcome("CACHE_HIT")
                 return Bundle().apply { putByteArray("bytes", it.copyOf()) }
             }
             if (System.nanoTime() < (state.retryAfter[kind] ?: Long.MIN_VALUE)) {
-                artOutcome("COOLDOWN")
+                outcome("COOLDOWN")
                 return null
             }
             if (kind == "art") {
-                artworkFlight = startArtwork(state, api, entry.song, id, revision, artworkTransport)
+                artworkFlight = startArtwork(state, api, song, id, revision, artworkTransport)
             } else {
                 val existing = state.lyricFlight
                 lyricFlight = if (existing == null) {
@@ -332,7 +362,8 @@ object HostMetadataBridge {
         }
         val bytes = try {
             runBlocking(lookup.job) {
-                withTimeout(MAX_LYRIC_WAIT_MS) {
+                val elapsed = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedNanos)
+                withTimeout(MAX_LYRIC_WAIT_MS - elapsed) {
                     val lyric = api.lyric.getForSession(song.id, state.account)
                     if (lyric.songId != song.id) null
                     else HostLyricZip.build(song.id, id, lyric.original, lyric.translated, lyric.romanized)
