@@ -33,6 +33,27 @@ import org.junit.Test
 import kotlin.test.assertFailsWith
 
 class ApiMappingTest {
+    @Test fun nativeLyricFallbackOnlyFollowsSuccessfulEmptyResponse() = runTest {
+        val anon = local.salt.netease.ncmapi.session.SessionInfo()
+        val paths = mutableListOf<String>()
+        val api = LyricApi(mockTransport(MockEngine { request ->
+            paths += request.url.encodedPath
+            if (paths.size == 1) respond("""{"code":200,"lrc":{"lyric":"[00:01] "}}""")
+            else respond("""{"code":200,"yrc":{"lyric":"[1300,100](1300,100,0)fixture"}}""")
+        }))
+        assertEquals("[1300,100](1300,100,0)fixture", api.getForSession(7, anon).yrc)
+        assertEquals(listOf("/weapi/song/lyric", "/weapi/song/lyric/v1"), paths)
+        for (status in listOf(403, 429)) {
+            var count = 0
+            val denied = LyricApi(mockTransport(MockEngine {
+                count++
+                respond("""{"code":$status}""")
+            }))
+            assertFailsWith<NcmException> { denied.getForSession(7, anon) }
+            assertEquals(1, count)
+        }
+    }
+
     @Test fun sparseAlbumFieldsResolveOnlyCompatibleArtwork() = runTest {
         val songs = RecommendApi(mockTransport(MockEngine {
             respond("""{"code":200,"data":{"dailySongs":[

@@ -31,7 +31,37 @@ public final class HostLyricZip {
     private static String usableTrack(long songId, String entryId, String raw) throws LyricParseException {
         if (raw == null || raw.length() > MAX_BYTES || raw.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES / 3) return null;
         LyricDocument track = LyricParser.parseDisplayLrc(songId, entryId, 0L, raw);
-        return track.getLines().isEmpty() ? null : track.getRawLrc();
+        for (LyricLine line : track.getLines()) {
+            if (!line.getText().trim().isEmpty()) return track.getRawLrc();
+        }
+        return null;
+    }
+
+    /** Prefer supplied LRC. For YRC-only responses keep the supplied line start in ms. */
+    public static byte[] buildWithYrc(long songId, String entryId, String original,
+            String translation, String romanized, String yrc) throws IOException, LyricParseException {
+        byte[] plain = build(songId, entryId, original, translation, romanized);
+        if (plain != null || yrc == null || yrc.length() > MAX_BYTES
+                || yrc.getBytes(StandardCharsets.UTF_8).length > MAX_BYTES) return plain;
+        StringBuilder lines = new StringBuilder();
+        for (String row : yrc.split("[\\r\\n]+")) {
+            if (!row.startsWith("[") || row.length() > 4096) continue;
+            try {
+                LyricDocument document = LyricParser.parseYrc(songId, entryId, 0, row,
+                        LyricParser.YrcUnit.MILLISECONDS);
+                for (LyricLine line : document.getLines()) {
+                    long ms = line.getStartMs();
+                    if (line.getText().trim().isEmpty() || ms > Integer.MAX_VALUE) continue;
+                    lines.append(String.format(java.util.Locale.ROOT, "[%02d:%02d.%03d]",
+                            ms / 60000, ms / 1000 % 60, ms % 1000));
+                    lines.append(line.getText()).append('\n');
+                    if (lines.length() > MAX_BYTES / 3) return null;
+                }
+            } catch (LyricParseException invalidRow) {
+                // An invalid timestamp cannot invalidate independent rows.
+            }
+        }
+        return build(songId, entryId, lines.toString(), translation, romanized);
     }
 
     private static void write(ZipOutputStream zip, String name, String raw) throws IOException {

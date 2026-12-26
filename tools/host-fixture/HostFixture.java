@@ -16,6 +16,7 @@ import local.salt.netease.audio.*;
 import local.salt.netease.diagnostics.PlaybackDiagnostics;
 import local.salt.netease.handoff.RemoteHostAdapter;
 import local.salt.netease.model.Song;
+import local.salt.netease.metadata.HostLyricZip;
 import local.salt.netease.playback.*;
 
 /** Test APK only. Use a synthetic transport with user consent to replace Salt's queue.
@@ -47,6 +48,49 @@ public final class HostFixture extends Instrumentation {
         }
         return b.array();
     }
+    // Preload only the signed synthetic queue, using an isolated in-memory client.
+    // This is a host renderer test, independent of any service or login.
+    @SuppressWarnings("unchecked")
+    private Closeable seed(QueueSnapshot queue) throws Exception {
+        Class<?> api = Class.forName("local.salt.netease.ncmapi.NeteaseClient");
+        Class<?> bridge = Class.forName("local.salt.netease.metadata.HostMetadataBridge");
+        Closeable memory = (Closeable)api.getMethod("create").invoke(null);
+        bridge.getMethod("initialize", api).invoke(null, memory);
+        bridge.getMethod("stage", QueueSnapshot.class, boolean.class).invoke(null, queue, false);
+        Field active = bridge.getDeclaredField("active");
+        active.setAccessible(true);
+        Object state = Objects.requireNonNull(active.get(null));
+        Field cache = state.getClass().getDeclaredField("cache");
+        cache.setAccessible(true);
+        Map<String,byte[]> items = (Map<String,byte[]>) cache.get(state);
+        android.graphics.Bitmap cover = android.graphics.Bitmap.createBitmap(384,384,
+                android.graphics.Bitmap.Config.ARGB_8888);
+        android.graphics.Canvas canvas = new android.graphics.Canvas(cover);
+        canvas.drawColor(0xff0a6759);
+        android.graphics.Paint ink = new android.graphics.Paint(1);
+        ink.setColor(0xffffba24);
+        canvas.drawCircle(192,192,132,ink);
+        ink.setColor(0xff152451);
+        ink.setTextSize(76);
+        ink.setTextAlign(android.graphics.Paint.Align.CENTER);
+        canvas.drawText("QA",192,215,ink);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        cover.compress(android.graphics.Bitmap.CompressFormat.PNG,100,out);
+        cover.recycle();
+        StringBuilder lrc = new StringBuilder();
+        for (int i=0;i<60;i+=3)
+            lrc.append(String.format(Locale.ROOT,"[00:%02d.00]Salt QA line %02d\n",i,i/3+1));
+        items.put("art",out.toByteArray());
+        items.put("lyric", Objects.requireNonNull(HostLyricZip.build(TRACK,queue.getStartEntryId(),
+                lrc.toString(),null,null)));
+        Log.i(TAG,"METADATA_SEEDED");
+        return () -> {
+            try { bridge.getMethod("clear").invoke(null); }
+            catch (ReflectiveOperationException e) { throw new IOException(e); }
+            finally { memory.close(); }
+        };
+    }
+
     @Override public void onStart() {
         Context app = getTargetContext();
         boolean initialTrace = FdTracePreferences.requested(app);
@@ -88,7 +132,7 @@ public final class HostFixture extends Instrumentation {
                 RemoteHostAdapter adapter=new RemoteHostAdapter(app);
                 String uri=fixture.uriFor(new AudioRequest(ACCOUNT,TRACK,AudioSourceInfo.Level.LOSSLESS,1)).toString();
                 PlaybackRequest r=PlaybackRequest.create(Collections.singletonList(
-                        new Song(TRACK,"Salt QA · 330 Hz","Synthetic","Offline","",60000,0,true)),0,1,"fixture");
+                        new Song(TRACK,"Salt QA · 330 Hz","Synthetic","Offline","",60000,0,true)),0,0,"fixture");
                 QueueSnapshot q=QueueSnapshot.prepare(r,Collections.singletonList(
                         r.getEntries().get(0).withAudio(uri,bytes.length,null)));
                 try {
@@ -96,6 +140,7 @@ public final class HostFixture extends Instrumentation {
                     for(int i=0;i<100 && !adapter.getCapabilities().hasQueueSubmission();i++) SystemClock.sleep(200);
                     if(!adapter.getCapabilities().hasQueueSubmission()) throw new IllegalStateException("no host");
                     SystemClock.sleep(1500);
+                    try (Closeable meta = seed(q)) {
                     adapter.submit(q,receipt -> {
                         PlaybackState state=receipt.getState();
                         if(last.getAndSet(state)!=state) Log.i(TAG,"receipt="+state);
@@ -107,6 +152,7 @@ public final class HostFixture extends Instrumentation {
                         Log.i(TAG,"second="+(t+1)+" offline="+offline.get()+" demand="+demand+" ahead="+ahead+" waits="+waits);
                     }
                     status=last.get()==PlaybackState.PLAYING && ahead.get()>0 ? -1:0;
+                    }
                 } finally {
                     adapter.cancel(q.getRequestId());
                     SystemClock.sleep(450);

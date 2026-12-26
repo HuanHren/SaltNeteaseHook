@@ -136,7 +136,10 @@ public final class HostMetadataHooks {
                         File nativeFile = (File) fileMethod.invoke(param.thisObject, song);
                         if (nativeFile != null && nativeFile.isFile()) return;
                         byte[] bytes = read(app, binding, "lyric", HostLyricZip.MAX_BYTES);
-                        if (bytes == null || !stillCurrent(song, binding, controller, contract)) return;
+                        if (bytes == null || !stillCurrent(song, binding, controller, contract)) {
+                            XposedBridge.log("SaltNeteaseHook: lyric outcome=missing_or_stale");
+                            return;
+                        }
                         temporary = File.createTempFile("bridge-lyric-", ".zip", app.getCacheDir());
                         try (FileOutputStream output = new FileOutputStream(temporary)) {
                             output.write(bytes);
@@ -150,9 +153,12 @@ public final class HostMetadataHooks {
                         Object lines = document == null ? null :
                                 XposedHelpers.getObjectField(document, contract.METADATA_LYRIC_LINES_FIELD);
                         if (lines instanceof List && !((List<?>) lines).isEmpty()
-                                && stillCurrent(song, binding, controller, contract)) param.setResult(result);
+                                && stillCurrent(song, binding, controller, contract)) {
+                            param.setResult(result);
+                            XposedBridge.log("SaltNeteaseHook: lyric outcome=document_supplied");
+                        }
                     } catch (Throwable ignored) {
-                        // Missing lyrics preserve original native behavior.
+                        XposedBridge.log("SaltNeteaseHook: lyric outcome=hook_failed");
                     } finally {
                         if (temporary != null) temporary.delete();
                     }

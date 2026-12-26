@@ -16,7 +16,11 @@ public class LyricApi internal constructor(private val transport: NcmTransport) 
      * Anonymous handoffs use a truly anonymous request, never new-account cookies. */
     public suspend fun getForSession(songId: Long, session: local.salt.netease.ncmapi.session.SessionInfo): Lyric {
         require(!session.loggedIn || session.accountId != null)
-        return fetch(songId, enhanced = false, session = session)
+        val standard = fetch(songId, enhanced = false, session = session)
+        if (standard.original.hasLyricText() || standard.yrc.hasLyricText()) return standard
+        // One enhanced lookup only after a successful but empty standard payload.
+        // The session and zero-retry policy stay pinned across both calls.
+        return fetch(songId, enhanced = true, session = session)
     }
 
     public suspend fun getEnhanced(songId: Long): Lyric {

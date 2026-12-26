@@ -366,7 +366,7 @@ object HostMetadataBridge {
                 withTimeout(MAX_LYRIC_WAIT_MS - elapsed) {
                     val lyric = api.lyric.getForSession(song.id, state.account)
                     if (lyric.songId != song.id) null
-                    else HostLyricZip.build(song.id, id, lyric.original, lyric.translated, lyric.romanized)
+                    else HostLyricZip.buildWithYrc(song.id, id, lyric.original, lyric.translated, lyric.romanized, lyric.yrc)
                 }
             }
         } catch (_: InterruptedException) {
