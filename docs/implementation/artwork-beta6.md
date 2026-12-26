@@ -32,3 +32,37 @@ diagnostic report and the LSPosed artwork outcome lines separately. Compare
 `ENTRY_NOT_CURRENT` or `WAIT_TIMEOUT` / `LATE_READY` / `CACHE_HIT` with the host's
 `provider_no_payload` or `bitmap_supplied`. Offline fixtures simulate these
 ordering cases; actual timing and display still require device evidence.
+
+## Current-entry prewarm experiment
+
+For the exact known 13.1 host artwork ABI, module queue submission asynchronously
+starts one flight for the already authorized initial entry, and an observed
+current-entry transition starts one for that entry. The same single-flight and
+memory cache are used by the host's native metadata reads; no additional queue
+items are prefetched. Old/unknown native metadata ABI versions retain their
+previous on-demand behavior. Package-version inspection failures disable only
+the optimization, not playback.
+
+Switching, clearing, or logging out completes the old waiters with no payload,
+cancels its FutureTask and removes queued work. A blocking network operation
+which cannot interrupt promptly remains subject to the existing connection/read
+limits and cannot populate the new current-entry cache. The existing 1500 ms
+detail wait, 2200 ms provider wait, 8 MiB source / 192 KiB payload ceilings and
+failure cooldown are unchanged. No new retry or alternate media source is
+introduced. This can fetch the initially authorized cover before its first
+native read (including cases where a native decoder never requests it); at most
+one current-entry flight is created, not a prefetch of the entire queue.
+
+DEX evidence: SongPicture.<clinit> at 0x11d852c–0x11d8578 establishes its
+one-thread dispatcher. lx3.invokeSuspend at 0xd56d0e uses decodeSongCover,
+then returns decoded artwork or obtains getDefaultCoverBitmap and invokes its
+specific ac0 callback with a Boolean success flag. Another caller at
+0x10b3dbc–0x10b3dd2 writes its returned bitmap to its own UI state. Calling
+the decoder alone does not refresh that completed consumer. No verified
+public/native refresh ABI is assumed; the optimization can improve first
+successful delivery but cannot claim a late placeholder automatically changes.
+
+Synthetic provider fixtures added for stage/advance without a native read,
+shared read/cache hit without duplicate fetch, no next-track prefetch, and
+interrupted or non-interruptible old transport that cannot commit after
+switch/logout. They use only synthetic URLs and bytes.

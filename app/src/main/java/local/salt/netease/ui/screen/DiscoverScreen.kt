@@ -11,6 +11,8 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.semantics.Role
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -48,30 +50,32 @@ fun DiscoverScreen(
     var albumsSelected by remember { mutableStateOf(false) }
     BoxWithConstraints(Modifier.fillMaxSize()) {
         val wide = maxWidth >= 600.dp
-        val previewWidth = if (wide) 330.dp else (maxWidth - 48.dp).coerceIn(230.dp, 340.dp)
+        val previewWidth = if (wide) 330.dp else (maxWidth - 48.dp).coerceIn(210.dp, 340.dp)
         LazyColumn(
             modifier = Modifier.widthIn(max = 880.dp).fillMaxSize().align(Alignment.TopCenter).testTag("discover-home"),
-            contentPadding = PaddingValues(horizontal = if (wide) 24.dp else 16.dp, vertical = 8.dp),
+            contentPadding = PaddingValues(start = if (wide) 24.dp else 16.dp,
+                end = if (wide) 24.dp else 16.dp, top = 8.dp, bottom = bridgeFooterInset(132.dp)),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("发现", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 30.sp)
+                    Text("发现", modifier = Modifier.weight(1f), fontWeight = FontWeight.Bold, fontSize = 25.sp)
                     Text("刷新发现", color = SaltTheme.colors.highlight, fontSize = 13.sp,
-                        modifier = Modifier.clip(RoundedCornerShape(16.dp)).clickable(onClick = onRefresh)
-                            .padding(horizontal = 10.dp, vertical = 16.dp))
+                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(16.dp)).clickable(onClick = onRefresh)
+                            .padding(horizontal = 10.dp, vertical = 10.dp))
                 }
             }
             item {
                 Row(
-                    Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(18.dp))
+                    Modifier.fillMaxWidth().heightIn(min = 48.dp).clip(RoundedCornerShape(24.dp))
                         .background(SaltTheme.colors.subBackground).clickable(onClick = onSearch)
-                        .padding(horizontal = 16.dp).testTag("discover-search"),
+                        .padding(horizontal = 16.dp, vertical = 10.dp).testTag("discover-search"),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     LineIcon(BridgeIcon.Search, Modifier.size(22.dp), tint = SaltTheme.colors.subText)
                     Spacer(Modifier.width(10.dp))
-                    Text("搜索歌曲、歌手、专辑", fontSize = 15.sp, color = SaltTheme.colors.subText)
+                    Text("搜索歌曲、歌手、专辑", fontSize = 15.sp, color = SaltTheme.colors.subText,
+                        modifier = Modifier.weight(1f))
                 }
             }
             item {
@@ -84,9 +88,9 @@ fun DiscoverScreen(
             }
             item {
                 SectionTitle("推荐歌单", "更多 ›") { onOpenDiscovery(DiscoverySection.QUALITY, null) }
-                if (state.recommended.isNotEmpty()) {
-                    PlaylistRail(state.recommended.distinctBy { it.id }.take(10), onOpenPlaylist,
-                        sharedTransitionScope, animatedVisibilityScope)
+                if (state.recommended.any { it.id > 0 }) {
+                    DiscoveryPlaylistRail(state.recommended.filter { it.id > 0 }.distinctBy { it.id }.take(12), onOpenPlaylist,
+                        Modifier.testTag("discover-recommendation-rail"), sharedTransitionScope, animatedVisibilityScope)
                 } else {
                     EmptyPreview(if (state.dailyLoading) "正在整理推荐歌单…" else "暂无推荐歌单", onRefresh)
                 }
@@ -97,21 +101,24 @@ fun DiscoverScreen(
                     Text("新歌", fontSize = if (!albumsSelected) 20.sp else 16.sp,
                         fontWeight = if (!albumsSelected) FontWeight.Bold else FontWeight.Medium,
                         color = if (!albumsSelected) SaltTheme.colors.text else SaltTheme.colors.subText,
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { albumsSelected = false }.padding(vertical = 10.dp))
+                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).selectable(
+                            selected = !albumsSelected, role = Role.Tab) { albumsSelected = false }.padding(vertical = 10.dp))
                     Text("新碟", fontSize = if (albumsSelected) 20.sp else 16.sp,
                         fontWeight = if (albumsSelected) FontWeight.Bold else FontWeight.Medium,
                         color = if (albumsSelected) SaltTheme.colors.text else SaltTheme.colors.subText,
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { albumsSelected = true }.padding(vertical = 10.dp))
+                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).selectable(
+                            selected = albumsSelected, role = Role.Tab) { albumsSelected = true }.padding(vertical = 10.dp))
                     Spacer(Modifier.weight(1f))
                     Text("更多 ›", fontSize = 13.sp, color = SaltTheme.colors.highlight,
-                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable {
+                        modifier = Modifier.heightIn(min = 48.dp).clip(RoundedCornerShape(12.dp)).clickable {
                             onOpenDiscovery(if (albumsSelected) DiscoverySection.NEW_ALBUMS else DiscoverySection.NEW_SONGS, null)
                         }.padding(10.dp))
                 }
                 if (albumsSelected) {
                     val groups = state.homePreviewAlbumGroups()
                     if (groups.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LazyRow(modifier = Modifier.testTag("discover-new-music-rail"),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(groups) { group ->
                                 Card(modifier = Modifier.width(previewWidth)) {
                                     Column(Modifier.padding(4.dp)) {
@@ -127,12 +134,13 @@ fun DiscoverScreen(
                     val groups = state.homePreviewSongGroups()
                     val songs = groups.flatten()
                     if (groups.isNotEmpty()) {
-                        LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        LazyRow(modifier = Modifier.testTag("discover-new-music-rail"),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                             items(groups) { group ->
                                 Card(modifier = Modifier.width(previewWidth)) {
                                     Column(Modifier.padding(4.dp)) {
                                         group.forEach { song ->
-                                            SongRow(song, onClick = { onSong(song) },
+                                            DiscoveryCompactSongRow(song, onClick = { onSong(song) },
                                                 onMore = { onMore(song, songs.indexOf(song), songs) })
                                         }
                                     }
@@ -147,15 +155,14 @@ fun DiscoverScreen(
             }
             item {
                 SectionTitle("排行榜", "更多 ›") { onOpenDiscovery(DiscoverySection.RANKINGS, null) }
-                if (state.rankings.isNotEmpty()) {
-                    PlaylistRail(state.rankings.distinctBy { it.id }.take(8), onOpenPlaylist,
-                        null, null)
+                if (state.rankings.any { it.id > 0 }) {
+                    DiscoveryRankingRail(state.rankings.filter { it.id > 0 }.distinctBy { it.id }.take(8), onOpenPlaylist,
+                        Modifier.testTag("discover-rankings-rail"))
                 } else EmptyPreview("暂无榜单", onRefresh)
             }
-            if (state.hot.isNotEmpty()) item {
+            if (state.hot.any { it.id > 0 }) item {
                 SectionTitle("热门歌单", "更多 ›") { onOpenDiscovery(DiscoverySection.CATEGORIES, null) }
-                PlaylistRail(state.hot.distinctBy { it.id }.take(8), onOpenPlaylist,
-                    null, null)
+                DiscoveryPlaylistRail(state.hot.filter { it.id > 0 }.distinctBy { it.id }.take(9), onOpenPlaylist)
             }
             item {
                 SectionTitle("探索音乐")
@@ -189,7 +196,7 @@ fun DiscoverScreen(
             }
             state.recommendationError?.let { item { MessageBlock("部分内容暂未同步", it, "重试", onRefresh) } }
             state.playbackError?.let { item { MessageBlock("播放交接未完成", it) } }
-            item { Spacer(Modifier.height(132.dp)) }
+
         }
     }
 }
@@ -220,13 +227,13 @@ private fun EmptyPreview(message: String, onRetry: () -> Unit) {
 
 @Composable
 private fun MusicAlbumPreview(album: AlbumUi, onClick: () -> Unit) {
-    Row(Modifier.fillMaxWidth().heightIn(min = 68.dp).clickable(onClick = onClick).padding(8.dp),
+    Row(Modifier.fillMaxWidth().heightIn(min = 52.dp).clickable(onClick = onClick).padding(6.dp),
         verticalAlignment = Alignment.CenterVertically) {
-        Artwork(album.coverUrl, album.name, 48.dp)
+        Artwork(album.coverUrl, album.name, 40.dp, 8.dp)
         Spacer(Modifier.width(12.dp))
         Column(Modifier.weight(1f)) {
-            Text(album.name, fontSize = 16.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(album.artist, color = SaltTheme.colors.subText, fontSize = 13.sp, maxLines = 1,
+            Text(album.name, fontSize = 14.sp, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text(album.artist, color = SaltTheme.colors.subText, fontSize = 12.sp, maxLines = 1,
                 overflow = TextOverflow.Ellipsis)
         }
         LineIcon(BridgeIcon.Chevron, Modifier.size(20.dp), tint = SaltTheme.colors.subText)

@@ -27,7 +27,6 @@ public final class HostBridgeConnector implements ServiceConnection {
     private static HostBridgeConnector instance;
 
     private final Context context;
-    private final ActivePlaybackPriority playbackPriority;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final ReconnectBackoff reconnectBackoff = new ReconnectBackoff();
     private IBinder.DeathRecipient serviceDeathRecipient;
@@ -50,8 +49,6 @@ public final class HostBridgeConnector implements ServiceConnection {
 
     private HostBridgeConnector(Context context) {
         this.context = context.getApplicationContext();
-        this.playbackPriority = new ActivePlaybackPriority(
-                new ImportantPlaybackBinding(this.context, HostBridgeConnector::logInfo));
         this.adapter = new SaltPlayer1300Adapter(this.context);
         this.command = new HostCommand(adapter);
     }
@@ -162,7 +159,6 @@ public final class HostBridgeConnector implements ServiceConnection {
         if (!connection.disconnect(expected)) return;
         unlinkServiceDeath(expected);
         service = null;
-        playbackPriority.releaseOwner(command);
         adapter.close(); // Does not stop native playback or replay a queue.
         adapter = new SaltPlayer1300Adapter(context);
         command = new HostCommand(adapter);
@@ -180,7 +176,6 @@ public final class HostBridgeConnector implements ServiceConnection {
         cancelRebind();
         IBinder binder = connection.current();
         unlinkServiceDeath(binder);
-        playbackPriority.releaseOwner(command);
         adapter.close();
         service = null;
         unbindQuietly();
@@ -219,12 +214,6 @@ public final class HostBridgeConnector implements ServiceConnection {
         }
     }
 
-    private synchronized void beginPriority(HostCommand owner, QueueSnapshot snapshot) {
-        if (!closed && command == owner && service != null) {
-            playbackPriority.begin(owner, snapshot);
-        }
-    }
-
     private final class HostCommand extends IHostCommand.Stub {
         private final SaltPlayer1300Adapter adapter;
         HostCommand(SaltPlayer1300Adapter adapter) { this.adapter = adapter; }
@@ -242,13 +231,11 @@ public final class HostBridgeConnector implements ServiceConnection {
         @Override
         public void submit(String manifestUri, IHostCallback callback) {
             QueueSnapshot snapshot = readManifest(manifestUri);
-            mainHandler.post(() -> beginPriority(this, snapshot));
-            adapter.submit(snapshot, new CallbackBridge(this, callback));
+            adapter.submit(snapshot, new CallbackBridge(callback));
         }
 
         @Override
         public void cancel(String requestId) {
-            mainHandler.post(() -> playbackPriority.cancel(this, requestId));
             adapter.cancel(requestId);
         }
 
@@ -279,7 +266,6 @@ public final class HostBridgeConnector implements ServiceConnection {
 
         @Override
         public void close() {
-            mainHandler.post(() -> playbackPriority.releaseOwner(this));
             adapter.close();
         }
     }
@@ -306,18 +292,15 @@ public final class HostBridgeConnector implements ServiceConnection {
         }
     }
 
-    private final class CallbackBridge implements local.salt.netease.playback.HostAdapter.Callback {
-        private final HostCommand owner;
+    private static final class CallbackBridge implements local.salt.netease.playback.HostAdapter.Callback {
         private final IHostCallback callback;
 
-        CallbackBridge(HostCommand owner, IHostCallback callback) {
-            this.owner = owner;
+        CallbackBridge(IHostCallback callback) {
             this.callback = callback;
         }
 
         @Override
         public void onReceipt(PlaybackReceipt receipt) {
-            playbackPriority.observe(owner, receipt);
             try {
                 callback.onReceipt(receipt.getRequestId(), receipt.getQueueId(), receipt.getRevision(),
                         receipt.getEntryId(), receipt.getSequence(), receipt.getState().ordinal(),

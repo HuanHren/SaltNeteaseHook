@@ -96,12 +96,14 @@ fun MineScreen(
     onListeningReport: (local.salt.netease.ncmapi.model.ListeningPeriod) -> Unit = {},
     onRefreshCache: () -> Unit = {},
     onSelectCacheLocation: (ManagedCacheDirectory.Location) -> Unit = {},
+    navigationMaterialMode: NavigationMaterialMode? = null,
 ) {
     var webLogin by remember { mutableStateOf(false) }
     var manualLogin by remember { mutableStateOf(false) }
     var clearCacheDialog by rememberSaveable { mutableStateOf(false) }
     var clearCoverCacheDialog by rememberSaveable { mutableStateOf(false) }
     var backgroundGuide by rememberSaveable { mutableStateOf(false) }
+    val batteryExemption = rememberBackgroundBatteryExemption()
     var loginNotice by remember { mutableStateOf(false) }
     var savedPage by rememberSaveable { mutableStateOf(MinePage.HOME.name) }
     var savedOwner by rememberSaveable { mutableStateOf<Long?>(null) }
@@ -196,7 +198,7 @@ fun MineScreen(
         key(route.page, route.period) {
             LazyColumn(
                 modifier = Modifier.widthIn(max = 560.dp).fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 144.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bridgeFooterInset(144.dp)),
                 verticalArrangement = Arrangement.spacedBy(if (route.page == MinePage.REPORT) 8.dp else 12.dp),
             ) {
                 item("heading") {
@@ -267,6 +269,8 @@ fun MineScreen(
                         }
                         item("experience-group") {
                             MinePreferenceGroup("使用体验") {
+                                Item(onClick = { backgroundGuide = true }, text = "后台播放设置",
+                                    sub = batteryExemption.label + " · 管理电池无限制", arrowType = ItemArrowType.Arrow)
                                 MineCategoryRow(MinePage.PLAYBACK, qualityLabel(state.quality), ::open)
                                 MineCategoryRow(MinePage.APPEARANCE, appearanceLabel(state.darkTheme), ::open)
                             }
@@ -354,7 +358,7 @@ fun MineScreen(
                                     arrowType = ItemArrowType.Arrow)
                                 ItemSwitcher(state = state.playbackReportingEnabled, onChange = onPlaybackReporting, text = "同步真实听歌记录")
                                 Item(onClick = { backgroundGuide = true }, text = "后台播放设置",
-                                    sub = "切换应用或锁屏无声时，查看电池设置引导", arrowType = ItemArrowType.Arrow)
+                                    sub = batteryExemption.label + " · 管理电池无限制", arrowType = ItemArrowType.Arrow)
                             }
                         }
                         item("cache") {
@@ -462,6 +466,11 @@ fun MineScreen(
                         item("effects") {
                             MinePreferenceGroup("视觉与动画") {
                                 ItemSwitcher(state = state.glassEnabled, onChange = onGlass, text = "液态玻璃效果")
+                                Text(
+                                    navigationMaterialStatusLabel(state.glassEnabled, navigationMaterialMode),
+                                    color = SaltTheme.colors.subText, fontSize = 13.sp,
+                                    modifier = Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 4.dp),
+                                )
                                 ItemSwitcher(state = state.reduceMotion, onChange = onReduceMotion, text = "减少动态效果")
                             }
                         }
@@ -473,6 +482,16 @@ fun MineScreen(
                                 ItemValue(text = "适配状态", sub = if (state.hostCompatible) "已适配当前版本" else "当前版本待验证")
                                 ItemValue(text = "队列能力", sub = if (state.queueCapability) "宿主已声明支持" else "未连接或未声明")
                                 ItemValue(text = "播放回执", sub = if (state.playbackCapability) "宿主已声明支持" else "未连接或未声明")
+                            }
+                        }
+                        item("output-protection-experiment") {
+                            MinePreferenceGroup("播放输出保护") {
+                                OutputProtectionExperimentSetting()
+                            }
+                        }
+                        item("sidebar-experiment") {
+                            MinePreferenceGroup("原生侧栏研究") {
+                                NativeSidebarExperimentSetting()
                             }
                         }
                         item("copy-playback-diagnostics") {

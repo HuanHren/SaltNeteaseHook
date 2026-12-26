@@ -28,6 +28,7 @@ public final class PlaybackDiagnostics {
         AUDIO_GRANT_RENEWAL,
         HOST_OUTPUT_OBSERVED,
         ARTWORK_DELIVERY,
+        OUTPUT_PROTECTION,
     }
 
     public enum Outcome {
@@ -186,12 +187,16 @@ public final class PlaybackDiagnostics {
                     if (field.matches("accepted=[0-9]{1,9}")) allowed = field;
                     break;
                 case PROVIDER_READY:
-                    if (field.matches("state=(opened|released)|mode=(proxy|legacy)")) allowed = field;
+                    if (field.matches("state=(opened|released)|mode=(proxy|legacy)|fd=fd-[0-9]{1,19}")) allowed = field;
                     break;
                 case AUDIO_RANGE_READ:
                 case AUDIO_GRANT_RENEWAL:
-                    if (field.matches("(offset|count|requested)=-?[0-9]{1,19}|http=[1-5][0-9]{2}|sameIdentity=(true|false)|retry|onRead|onGetSize")) allowed = field;
+                    if (field.matches("processImportance=(-1|[0-9]{1,3})")) allowed = field;
+                    if (field.matches("(offset|count|requested)=-?[0-9]{1,19}|http=[1-5][0-9]{2}|sameIdentity=(true|false)|retry|onRead|onGetSize|fd=fd-[0-9]{1,19}|phase=(begin|end|fail)")) allowed = field;
                     if (field.startsWith("error=")) allowed = "error=" + safeError(field.substring(6));
+                    break;
+                case OUTPUT_PROTECTION:
+                    if (field.equals("pause=requested")) allowed = field;
                     break;
                 case ARTWORK_DELIVERY:
                     if (field.matches("artwork=(READY|MISSING_DETAIL|UNAPPROVED_URI|DETAIL_UNAVAILABLE|STALE|ACCESS_DENIED|HTTP_FAILURE|BAD_MIME|SOURCE_LIMIT|DECODE_FAILED|PAYLOAD_LIMIT|IO_FAILURE|WORKER_BUSY|WAIT_TIMEOUT|NO_ACTIVE_QUEUE|ENTRY_NOT_CURRENT|SESSION_OR_REQUEST_MISMATCH|CACHE_HIT|COOLDOWN|LATE_READY)")) allowed = field;
@@ -207,7 +212,8 @@ public final class PlaybackDiagnostics {
                 case PLAYBACK_STARTED:
                 case AUDIO_OUTPUT_ACTIVE:
                 case HOST_OUTPUT_OBSERVED:
-                    if (field.matches("(ready|activeEntryMatches|controllerPlaying|outputActive|buffering|playheadAdvanced|systemMusicActive|musicMuted)=(true|false)|positionMs=-?[0-9]{1,19}|musicVolume=[0-9]{1,3}/[0-9]{1,3}|systemAudioObservation=unavailable")) allowed = field;
+                    if (field.matches("processImportance=(-1|[0-9]{1,3})")) allowed = field;
+                    if (field.matches("(ready|activeEntryMatches|controllerPlaying|outputActive|buffering|playheadAdvanced|systemMusicActive|musicMuted|queueMatches|playbackAvailable)=(true|false)|positionMs=-?[0-9]{1,19}|musicVolume=[0-9]{1,3}/[0-9]{1,3}|systemAudioObservation=unavailable")) allowed = field;
                     break;
                 case QUEUE_DISPATCHED:
                     if (field.equals("invocation=returned")) allowed = field;

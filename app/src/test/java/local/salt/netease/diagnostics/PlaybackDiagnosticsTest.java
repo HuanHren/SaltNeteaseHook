@@ -86,6 +86,26 @@ public class PlaybackDiagnosticsTest {
     }
 
     @Test
+    public void hostAndProviderEvidencePreservesOnlyTypedImportanceAndOutputFields() {
+        PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.HOST_OUTPUT_OBSERVED, 0L,
+                "queueMatches=true controllerPlaying=true outputActive=false buffering=false "
+                        + "playbackAvailable=true positionMs=12345 processImportance=125 "
+                        + "unknown=secret raw=content://private/source");
+        PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.AUDIO_RANGE_READ, 2L,
+                "fd=fd-1 phase=end onRead offset=0 requested=1024 count=1024 processImportance=400");
+        PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.AUDIO_RANGE_READ, 0L,
+                "processImportance=999999999 hidden=secret processImportance=private");
+        String report = PlaybackDiagnostics.report();
+        assertTrue(report.contains("queueMatches=true controllerPlaying=true outputActive=false buffering=false "
+                + "playbackAvailable=true positionMs=12345 processImportance=125"));
+        assertTrue(report.contains("count=1024 processImportance=400"));
+        assertFalse(report.contains("secret"));
+        assertFalse(report.contains("content://"));
+        assertFalse(report.contains("processImportance=999999999"));
+        assertFalse(report.contains("processImportance=private"));
+    }
+
+    @Test
     public void ringIsBoundedAndNewestEvidenceIsRetained() {
         for (int index = 0; index < 200; index++) {
             PlaybackDiagnostics.success("request-" + index, null,

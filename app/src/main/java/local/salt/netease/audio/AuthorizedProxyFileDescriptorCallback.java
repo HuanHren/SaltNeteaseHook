@@ -16,8 +16,8 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
     private final AudioReadSession session;
     private final AccountGuard accountGuard;
     private final AudioCancellation cancellation = new AudioCancellation();
-    private boolean sampledRead;
-    private long lastReadSampleNs;
+    private final ProxyReadEvidence evidence = new ProxyReadEvidence(System::nanoTime,
+            local.salt.netease.diagnostics.ProcessImportance::current);
 
     public AuthorizedProxyFileDescriptorCallback(AudioReadSession session) {
         this(session, () -> { });
@@ -39,33 +39,29 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
             accountGuard.check();
             return length;
         } catch (Exception error) {
-            throw errno("onGetSize", -1L, 0, error);
+            throw errno("onGetSize", -1L, 0, error, true);
         }
     }
 
     @Override
     public int onRead(long offset, int size, byte[] data) throws ErrnoException {
+        ProxyReadEvidence.Read readEvidence = evidence.begin(offset, size);
         try {
             accountGuard.check();
             int read = session.read(offset, data, 0, size, cancellation);
             accountGuard.check();
             // AudioReadSession uses -1 EOF; Android's callback returns zero bytes at EOF.
             int returned = read == -1 ? 0 : read;
-            sampleRead(offset, size, returned);
+            evidence.end(readEvidence, returned);
             return returned;
         } catch (Exception error) {
-            throw errno("onRead", offset, size, error);
+            evidence.fail(readEvidence, error.getClass().getSimpleName(),
+                    error instanceof HttpStatusException ? ((HttpStatusException) error).getStatusCode() : 0);
+            throw errno("onRead", offset, size, error, false);
         }
     }
 
-    private synchronized void sampleRead(long offset, int requested, int returned) {
-        long now = System.nanoTime();
-        if (sampledRead && now - lastReadSampleNs < 10_000_000_000L) return;
-        sampledRead = true;
-        lastReadSampleNs = now;
-        PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.AUDIO_RANGE_READ,
-                0L, "onRead offset=" + offset + " requested=" + requested + " count=" + returned);
-    }
+    String diagnosticId() { return evidence.id(); }
 
     @Override
     public int onWrite(long offset, int size, byte[] data) throws ErrnoException {
@@ -80,7 +76,7 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
     @Override
     public void onRelease() {
         PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
-                0L, "state=released mode=proxy");
+                0L, "state=released mode=proxy fd=" + evidence.id());
         cancellation.cancel();
         try {
             session.close();
@@ -89,7 +85,7 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
         }
     }
 
-    private static ErrnoException errno(String operation, long offset, int size, Exception error) {
+    private static ErrnoException errno(String operation, long offset, int size, Exception error, boolean recordReport) {
         int code = error instanceof java.io.InterruptedIOException
                 ? OsConstants.ECANCELED : OsConstants.EIO;
         // Do not attach the network exception as an Android/Binder-visible cause (it can
@@ -98,7 +94,7 @@ public final class AuthorizedProxyFileDescriptorCallback extends ProxyFileDescri
                 + " error=" + error.getClass().getSimpleName()
                 + (error instanceof HttpStatusException ? " http=" + ((HttpStatusException) error).getStatusCode() : "");
         android.util.Log.w("SaltNeteaseAudio", detail);
-        local.salt.netease.diagnostics.PlaybackDiagnostics.record(null, null,
+        if (recordReport) local.salt.netease.diagnostics.PlaybackDiagnostics.record(null, null,
                 local.salt.netease.diagnostics.PlaybackDiagnostics.Stage.AUDIO_RANGE_READ,
                 local.salt.netease.diagnostics.PlaybackDiagnostics.Outcome.FAILED,
                 0L, detail, null);

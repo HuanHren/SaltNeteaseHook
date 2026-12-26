@@ -23,7 +23,12 @@ public final class RangedAudioReader implements AudioReadSession {
     private static final Block FILE = new Block(-1L, null);
     private static final Block EOF = new Block(-2L, null);
 
-    private final Object networkLock = new Object();
+    private final java.util.concurrent.locks.ReentrantLock networkLock =
+            new java.util.concurrent.locks.ReentrantLock();
+    private final java.util.concurrent.atomic.AtomicInteger demand = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile AudioCancellation speculative;
+    private boolean speculationDisabled; // guarded by networkLock
+    private static final int MAX_AHEAD_BLOCKS = 4;
     private final AudioBlobStore store;
     private final HttpTransport transport;
     private final AudioDownloader downloader;
@@ -149,7 +154,10 @@ public final class RangedAudioReader implements AudioReadSession {
         token.throwIfCancelled();
         checkOpen();
         long start = Math.multiplyExact(index, (long) blockSize);
-        synchronized (networkLock) {
+        demand.incrementAndGet();
+        cancelSpeculative();
+        networkLock.lock();
+        try {
             token.throwIfCancelled();
             checkOpen();
             if (file != null) return FILE;
@@ -258,7 +266,93 @@ public final class RangedAudioReader implements AudioReadSession {
                                     + (error instanceof HttpStatusException ? " http=" + ((HttpStatusException) error).getStatusCode() : ""), null);
                 }
             }
+        } finally {
+            networkLock.unlock();
+            demand.decrementAndGet();
         }
+    }
+
+    /**
+     * Experimental, externally scheduled read-ahead. Caller MUST have evidence of the
+     * actual current decoder descriptor and two completed adjacent reads (not metadata
+     * probes), and supply a revocable current-account/descriptor guard. Not wired to
+     * ambiguous provider opens. One short contiguous batch, same grant/version only.
+     *
+     * Demand cancels this request before waiting for the shared reader lock. The transport
+     * must observe cancellation; a stuck platform network stack can still delay demand.
+     * Never call from a proxy callback or main thread. No retries, refresh, whole-file
+     * fallback or disk writes; failure disables speculation for this descriptor.
+     */
+    int prefetchFollowingBlocks(long previousOffset, int previousCount, long offset, int count,
+                                java.util.function.BooleanSupplier isCurrent,
+                                CancellationToken caller) throws Exception {
+        if (previousOffset < 0L || previousCount <= 0 || count <= 0
+                || previousOffset > Long.MAX_VALUE - previousCount
+                || previousOffset + previousCount != offset
+                || offset > Long.MAX_VALUE - count || !isCurrent.getAsBoolean()
+                || caller.isCancelled() || demand.get() != 0 || !networkLock.tryLock()) return 0;
+        AudioCancellation operation = new AudioCancellation();
+        int filled = 0;
+        try (CombinedCancellationToken owner = linked(caller);
+             CombinedCancellationToken token = new CombinedCancellationToken(owner, operation)) {
+            speculative = operation;
+            if (closed || speculationDisabled || file != null || demand.get() != 0
+                    || state.length < 0L || !strongValidator(state.validator)
+                    || state.grant.isExpired(clock.getAsLong(), URL_EXPIRY_SAFETY_MS)) return 0;
+            long consumed = offset + count;
+            long lastConsumed = (consumed - 1L) / blockSize;
+            // Prove the reported demand actually reached this block. Never leap over
+            // unconsumed holes or evict any block ahead of the confirmed consumption.
+            if (!blocks.containsKey(lastConsumed)) return 0;
+            for (int i = 1; i <= Math.min(MAX_AHEAD_BLOCKS, maxBlocks - 1); i++) {
+                if (!isCurrent.getAsBoolean() || demand.get() != 0 || token.isCancelled()) break;
+                long index = lastConsumed + i;
+                if (index <= lastConsumed || index > Long.MAX_VALUE / blockSize) break;
+                long start = index * blockSize;
+                RemoteState before = state;
+                if (start >= before.length || before.grant.isExpired(clock.getAsLong(), URL_EXPIRY_SAFETY_MS)) break;
+                if (blocks.containsKey(index)) continue;
+                Long evict = null;
+                if (blocks.size() >= maxBlocks) {
+                    for (Long cached : blocks.keySet()) if (cached < lastConsumed) { evict = cached; break; }
+                    if (evict == null) break;
+                }
+                long end = start + Math.min((long) blockSize, before.length - start) - 1L;
+                try (HttpTransport.Response response = transport.execute(
+                        HttpTransport.Request.range(before.grant, start, end), token)) {
+                    if (response.getStatusCode() != 206) {
+                        speculationDisabled = true;
+                        break;
+                    }
+                    RangeHeaders.ContentRange range = RangeHeaders.requireSatisfied(response, start, end);
+                    String validator = RangeHeaders.validator(response);
+                    ensureSameVersion(before, range.total, validator);
+                    // Speculation never assembles fragments or accepts unpinned identity.
+                    if (range.end != end || !strongValidator(before.validator)
+                            || !java.util.Objects.equals(before.validator, validator)) {
+                        speculationDisabled = true;
+                        break;
+                    }
+                    byte[] data = readExact(response.getBody(), range.length(), token);
+                    if (!isCurrent.getAsBoolean() || demand.get() != 0 || token.isCancelled()) break;
+                    if (evict != null) blocks.remove(evict);
+                    putBlock(index, data);
+                    filled++;
+                } catch (IOException failure) {
+                    if (!token.isCancelled()) speculationDisabled = true;
+                    break;
+                }
+            }
+            return filled;
+        } finally {
+            speculative = null;
+            networkLock.unlock();
+        }
+    }
+
+    private void cancelSpeculative() {
+        AudioCancellation active = speculative;
+        if (active != null) active.cancel();
     }
 
     private static boolean isTransient(IOException error) {
@@ -398,13 +492,17 @@ public final class RangedAudioReader implements AudioReadSession {
         }
         closed = true;
         closeCancellation.cancel();
-        synchronized (networkLock) {
+        cancelSpeculative();
+        networkLock.lock();
+        try {
             blocks.clear();
             FileAudioReadSession complete = file;
             file = null;
             if (complete != null) {
                 complete.close();
             }
+        } finally {
+            networkLock.unlock();
         }
     }
 

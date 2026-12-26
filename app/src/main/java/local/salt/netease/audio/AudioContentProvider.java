@@ -64,14 +64,13 @@ public final class AudioContentProvider extends ContentProvider {
                 throw new IOException("StorageManager is unavailable");
             }
             final String accountKey = opened.getGrant().getAccountId();
+            AuthorizedProxyFileDescriptorCallback callback = new AuthorizedProxyFileDescriptorCallback(
+                    opened.getSession(), () -> runtime.requireCurrentAccount(accountKey));
             ParcelFileDescriptor result = storage.openProxyFileDescriptor(
-                    ParcelFileDescriptor.MODE_READ_ONLY,
-                    new AuthorizedProxyFileDescriptorCallback(opened.getSession(),
-                            () -> runtime.requireCurrentAccount(accountKey)),
-                    runtime.getCallbackHandler());
+                    ParcelFileDescriptor.MODE_READ_ONLY, callback, runtime.getCallbackHandler());
             Log.i(TAG, "Authorized audio proxy opened");
             PlaybackDiagnostics.success(null, null, PlaybackDiagnostics.Stage.PROVIDER_READY,
-                    0L, "state=opened mode=proxy");
+                    0L, "state=opened mode=proxy fd=" + callback.diagnosticId());
             return result;
         } catch (Exception error) {
             cancellation.cancel();

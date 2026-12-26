@@ -9,15 +9,14 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -26,6 +25,8 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -36,6 +37,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -43,9 +46,6 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import com.moriafly.salt.ui.SaltTheme
 import com.moriafly.salt.ui.Text
 import com.moriafly.salt.ui.UnstableSaltUiApi
-import com.moriafly.salt.ui.material.glass
-import com.moriafly.salt.ui.material.glassSource
-import com.moriafly.salt.ui.material.rememberGlassSource
 import local.salt.netease.ui.DiscoverViewModel
 import local.salt.netease.ui.LibraryViewModel
 import local.salt.netease.ui.MineViewModel
@@ -97,7 +97,6 @@ fun BridgeScaffold(
     var createPlaylistVisible by remember { mutableStateOf(initialSheet == "createPlaylist") }
     var restoredQuery by rememberSaveable { mutableStateOf(initialQuery) }
     var initialSheetOpened by remember { mutableStateOf(false) }
-    val glassSource = rememberGlassSource()
 
     val openDiscoverSection: (DiscoverySection, String?) -> Unit = { section, selection ->
         discoverPanel = "discover:${section.name}"
@@ -191,12 +190,25 @@ fun BridgeScaffold(
     }
     SharedTransitionLayout {
         BoxWithConstraints(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-            val narrow = maxWidth < 360.dp
             val wide = maxWidth >= 600.dp
+            val density = LocalDensity.current
+            val material = rememberNavigationMaterial(enabled = mineState.glassEnabled, wide = wide)
+            val navGeometry = navBarGeometry((maxWidth - 32.dp).coerceAtLeast(1.dp), density)
+            val systemBottom = with(density) { WindowInsets.navigationBars.getBottom(this).toDp() }
+            val playerBottom = if (wide) 16.dp else navGeometry.height + 24.dp
+            var measuredPlayerHeight by remember { mutableIntStateOf(0) }
+            val playerVisible = libraryState.handoff.stage != local.salt.netease.playback.PlaybackState.IDLE
+            val playerHeight = if (playerVisible) with(density) { measuredPlayerHeight.toDp() }
+                .coerceAtLeast(64.dp) else 0.dp
+            val navBottom = if (wide) 0.dp else navGeometry.height + 16.dp
+            val footerInset = systemBottom + maxOf(navBottom,
+                if (playerVisible) playerBottom + playerHeight else 0.dp) + 12.dp
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .glassSource(glassSource)
+                    .then(material.source)
+                    // Record the opaque theme surface inside the real backdrop source.
+                    .background(SaltTheme.colors.background.copy(alpha = 1f))
                     .padding(start = if (wide) 88.dp else 0.dp),
             ) {
                 val detailKey = when {
@@ -208,6 +220,7 @@ fun BridgeScaffold(
                     else -> "root"
                 }
                 val reduceMotion = mineState.reduceMotion
+                CompositionLocalProvider(LocalBridgeFooterInset provides footerInset) {
                 AnimatedContent(
                     targetState = detailKey,
                     label = "detail",
@@ -352,6 +365,7 @@ fun BridgeScaffold(
                                 onRefreshCache = mine::refreshCache,
                                 onSelectCacheLocation = mine::selectCacheLocation,
                                 onGlass = mine::setGlassEnabled,
+                                navigationMaterialMode = material.mode,
                                 onReduceMotion = mine::setReduceMotion,
                                 onPlaybackReporting = mine::setPlaybackReporting,
                                 onDark = mine::setDarkTheme,
@@ -363,6 +377,7 @@ fun BridgeScaffold(
                         }
                     }
                 }
+                }
                 NowPlayingBar(
                     state = libraryState.handoff,
                     onToggle = repository::togglePlayback,
@@ -373,11 +388,11 @@ fun BridgeScaffold(
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(start = 16.dp, end = 16.dp, bottom = 88.dp),
+                        .padding(start = 16.dp, end = 16.dp, bottom = playerBottom)
+                        .onSizeChanged { measuredPlayerHeight = it.height },
                 )
             }
 
-            val glassEnabled = mineState.glassEnabled
             val selectRoot: (Destination) -> Unit = {
                 dailyDetail = false
                 discoverPanel = null
@@ -393,24 +408,11 @@ fun BridgeScaffold(
                     onSelect = selectRoot,
                     modifier = Modifier.align(Alignment.CenterStart),
                 )
-            } else if (narrow || !glassEnabled) {
-                CompactBottomBar(
-                    selected = destination,
-                    onSelect = selectRoot,
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .navigationBarsPadding()
-                        .padding(16.dp)
-                        .then(
-                            if (glassEnabled) Modifier.glass(glassSource)
-                            else Modifier.background(SaltTheme.colors.popup),
-                        ),
-                )
             } else {
                 LiquidBottomBar(
                     selected = destination,
                     onSelect = selectRoot,
-                    glassSource = glassSource,
+                    material = material,
                     reduceMotion = mineState.reduceMotion,
                     modifier = Modifier
                         .align(Alignment.BottomCenter)
@@ -537,36 +539,6 @@ private fun WideNavigationRail(
                     color = if (selected == item) SaltTheme.colors.highlight else SaltTheme.colors.subText,
                     fontSize = 12.sp,
                 )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactBottomBar(selected: Destination, onSelect: (Destination) -> Unit, modifier: Modifier) {
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .height(64.dp)
-            .selectableGroup(),
-    ) {
-        Destination.entries.forEach { item ->
-            Column(
-                modifier = Modifier
-                    .weight(1f)
-                    .fillMaxHeight()
-                    .clip(RoundedCornerShape(50))
-                    .selectable(selected = selected == item, onClick = { onSelect(item) }, role = Role.Tab),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = androidx.compose.foundation.layout.Arrangement.Center,
-            ) {
-                LineIcon(
-                    icon = item.bridgeIcon(),
-                    tint = if (selected == item) SaltTheme.colors.highlight else SaltTheme.colors.subText,
-                )
-                if (selected == item) {
-                    Text(text = item.label, fontSize = 11.sp, color = SaltTheme.colors.highlight)
-                }
             }
         }
     }

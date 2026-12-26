@@ -41,8 +41,11 @@ class MineGroupedRenderTest {
             }, darkTheme = false)
         }
         compose.onNodeWithText("我的").performClick()
-        compose.onNodeWithText("播放与缓存").performClick()
-        compose.onNodeWithText("缓存管理").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("播放与缓存"))
+        compose.onNodeWithText("播放与缓存").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("缓存管理"))
+        compose.onNodeWithText("缓存管理").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
         compose.onNodeWithText("Android 系统统计").assertIsDisplayed()
         compose.onNodeWithText("140.0 MiB").assertIsDisplayed()
@@ -63,13 +66,42 @@ class MineGroupedRenderTest {
     @Test fun backgroundGuideCanBeOpenedAndDismissed() {
         compose.setContent { BridgeApp(PreviewBridgeRepository(), darkTheme = false) }
         compose.onNodeWithText("我的").performClick()
-        compose.onNodeWithText("播放与缓存").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("播放与缓存"))
+        compose.onNodeWithText("播放与缓存").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("后台播放设置"))
+        compose.onNodeWithText("后台播放设置").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("打开本应用设置").assertExists()
+        compose.onNodeWithText("关闭").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("打开本应用设置").assertDoesNotExist()
+        // The playback entry remains available every time, not just on first launch.
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("后台播放设置"))
+        compose.onNodeWithText("后台播放设置").assertIsDisplayed().performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        compose.onNodeWithText("打开本应用设置").assertExists()
+    }
+
+    @Test fun dismissingFirstUseGuideDoesNotRemovePermanentMineEntry() {
+        var dismissals = 0
+        compose.setContent {
+            BridgeApp(PreviewBridgeRepository(), darkTheme = false, offerBackgroundGuide = true,
+                onBackgroundGuideDismissed = { dismissals++ })
+        }
+        compose.onNodeWithText("稍后设置").performSemanticsAction(SemanticsActions.OnClick)
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(1, dismissals)
+        compose.onNodeWithText("我的").performClick()
+        compose.onNode(hasScrollAction()).performScrollToNode(hasText("后台播放设置"))
         compose.onNodeWithText("后台播放设置").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
         compose.onNodeWithText("打开本应用设置").assertExists()
-        compose.onNodeWithText("稍后设置").performSemanticsAction(SemanticsActions.OnClick)
+        compose.onNodeWithText("打开 Android 电池优化列表").assertExists()
+        compose.onNodeWithText("关闭").performSemanticsAction(SemanticsActions.OnClick)
         compose.waitForIdle()
         compose.onNodeWithText("打开本应用设置").assertDoesNotExist()
+        org.junit.Assert.assertEquals(1, dismissals)
     }
 
     @Test fun accountAndListeningReportAreGroupedAndReturnToLoginHome() {
