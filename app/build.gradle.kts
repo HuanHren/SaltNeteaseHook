@@ -19,9 +19,25 @@ android {
         applicationId = "local.salt.netease"
         minSdk = 24
         targetSdk = 35
-        versionCode = 14
-        versionName = "1.0.0-beta.8"
+        versionCode = 20
+        versionName = "1.0.0-beta.14"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    // The real Glasmio renderer requires API 31. Keep it off the API24 classpath
+    // rather than overriding a library manifest or pretending a translucent tint
+    // is refraction. Both flavors have the same identity and upgrade data.
+    flavorDimensions += "navigationMaterial"
+    productFlavors {
+        create("legacy") {
+            dimension = "navigationMaterial"
+            minSdk = 24
+            versionNameSuffix = "-compat"
+        }
+        create("glass") {
+            dimension = "navigationMaterial"
+            minSdk = 31
+        }
     }
 
     buildTypes {
@@ -70,6 +86,11 @@ dependencies {
     implementation(project(":ncmapi"))
     implementation("com.google.zxing:core:3.5.3")
     implementation("io.github.moriafly:salt-ui:3.1.0")
+    // Isolate the rendering-only artifact in the modern product. Do not package
+    // glasmio-icons or its restricted Apple-owned assets.
+    "glassImplementation"("io.github.neoruaa.glasmio:glasmio-glass:0.1.7") {
+        exclude(group = "io.github.neoruaa.glasmio", module = "glasmio-icons")
+    }
     implementation("androidx.activity:activity-compose:1.12.2")
     implementation("androidx.datastore:datastore-preferences:1.2.1")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.11.0")

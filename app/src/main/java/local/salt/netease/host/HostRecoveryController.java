@@ -45,9 +45,17 @@ public final class HostRecoveryController {
         default void onHostState(HostStateSnapshot state, boolean queueMatches) {
             // Optional diagnostic boundary.
         }
+        default void onDescriptorCurrent(QueueSnapshot snapshot, QueueEntry entry,
+                                         boolean playing, boolean buffering) {
+            // Optional read-only diagnostic; unknown when either argument is null.
+        }
     }
 
     private final Host host;
+    private final java.util.function.LongSupplier monotonicMillis;
+    private final OutputStallGuard outputStall = new OutputStallGuard();
+    private boolean outputProtectionEnabled;
+    private String outputPauseRequestedEntry;
 
     private QueueSnapshot activeSnapshot;
     private HostAdapter.Callback activeCallback;
@@ -72,10 +80,28 @@ public final class HostRecoveryController {
     private boolean outputMarked;
 
     public HostRecoveryController(Host host) {
+        this(host, () -> System.nanoTime() / 1_000_000L);
+    }
+
+    HostRecoveryController(Host host, java.util.function.LongSupplier monotonicMillis) {
         if (host == null) {
             throw new NullPointerException("host is required");
         }
         this.host = host;
+        this.monotonicMillis = monotonicMillis;
+    }
+
+    /** Opt-in only. Called on the host main thread; no automatic resume or extra player. */
+    public void setOutputProtectionEnabled(boolean enabled) {
+        outputProtectionEnabled = enabled;
+        resetOutputProtection();
+    }
+
+    boolean isOutputProtectionEnabled() { return outputProtectionEnabled; }
+
+    private void resetOutputProtection() {
+        outputStall.reset();
+        outputPauseRequestedEntry = null;
     }
 
     public HostCapabilities getCapabilities() {
@@ -96,6 +122,7 @@ public final class HostRecoveryController {
                 && !requestId.equals(failedRequestId)) {
             return;
         }
+        clearDescriptorTrace();
         activeSnapshot = snapshot;
         activeCallback = callback;
         dispatchedRequestId = null;
@@ -111,6 +138,7 @@ public final class HostRecoveryController {
         lastPlaybackReason = "";
         lastOutputCondition = null;
         outputConfirmed = false;
+        resetOutputProtection();
         requestStartedNs = System.nanoTime();
         capabilitiesMarked = false;
         controllerMarked = false;
@@ -130,10 +158,12 @@ public final class HostRecoveryController {
         }
         boolean wasDispatched = dispatchedRequestId != null;
         failedRequestId = requestId;
+        clearDescriptorTrace();
         activeSnapshot = null;
         activeCallback = null;
         dispatchedRequestId = null;
         hostInstance = null;
+        resetOutputProtection();
         if (wasDispatched) {
             try {
                 host.pause();
@@ -171,10 +201,12 @@ public final class HostRecoveryController {
 
     public void close() {
         closed = true;
+        clearDescriptorTrace();
         activeSnapshot = null;
         activeCallback = null;
         dispatchedRequestId = null;
         hostInstance = null;
+        resetOutputProtection();
     }
 
     private void dispatchWhenReady() {
@@ -213,6 +245,7 @@ public final class HostRecoveryController {
             // A temporarily unreadable controller is equivalent to a not-yet-ready controller.
         }
         if (currentInstance == null) {
+            resetOutputProtection();
             requestReadinessOnce();
             return;
         }
@@ -271,10 +304,13 @@ public final class HostRecoveryController {
 
     private void observeHostState() {
         if (!canObserve()) {
+            clearDescriptorTrace();
             return;
         }
         HostCapabilities capabilities = getCapabilities();
         if (!capabilities.hasQueueObservation()) {
+            resetOutputProtection();
+            clearDescriptorTrace();
             return;
         }
         final HostStateSnapshot state;
@@ -283,10 +319,14 @@ public final class HostRecoveryController {
         } catch (Throwable error) {
             host.onHostError("HOST_STATE_READ", error);
             outputConfirmed = false;
+            resetOutputProtection();
+            clearDescriptorTrace();
             return;
         }
         if (state == null) {
             outputConfirmed = false;
+            resetOutputProtection();
+            clearDescriptorTrace();
             return;
         }
         host.onHostState(state, queueMatches(state.normalSongIds));
@@ -298,22 +338,42 @@ public final class HostRecoveryController {
             emit(PlaybackState.QUEUE_CONFIRMED, null, 0L);
         }
         if (!queueConfirmed || !canObserve()) {
+            clearDescriptorTrace();
             return;
         }
         if (!queueMatches(state.normalSongIds)) {
+            resetOutputProtection();
             emitFailure("宿主队列已被其他操作替换");
+            clearDescriptorTrace();
             return;
         }
         if (!state.playbackAvailable || !capabilities.hasPlaybackObservation()) {
+            resetOutputProtection();
+            clearDescriptorTrace();
             return;
         }
         String activeSongId = state.activeSongId;
         if (activeSongId == null) {
+            resetOutputProtection();
+            clearDescriptorTrace();
             return;
         }
         String entryId = entryIdForHostSong(activeSongId);
-        if (entryId == null) {
-            return;
+        if (entryId == null || !activeSongId.equals(state.publishedSongId)) {
+            resetOutputProtection();
+            clearDescriptorTrace();
+            if (entryId == null) return;
+        }
+        if (activeSongId.equals(state.publishedSongId)) {
+            try {
+                host.onDescriptorCurrent(activeSnapshot, activeSnapshot.findEntry(entryId),
+                        state.controllerPlaying, state.buffering);
+            } catch (Throwable ignored) {
+                // Diagnostic observation cannot interrupt host recovery.
+            }
+        }
+        if (lastPlaybackEntryId != null && !entryId.equals(lastPlaybackEntryId)) {
+            resetOutputProtection();
         }
         if (!currentSongMarked && activeSongId.equals(state.publishedSongId)) {
             currentSongMarked = true;
@@ -338,10 +398,14 @@ public final class HostRecoveryController {
             }
         }
         if (state.buffering) {
+            outputStall.interrupt();
+            outputPauseRequestedEntry = null;
             emitPlaybackOnce(PlaybackState.BUFFERING, entryId, state.positionMs);
         } else if (state.controllerPlaying && state.outputActive
                 && activeSongId.equals(state.publishedSongId)) {
             outputConfirmed = true;
+            outputStall.confirmed(entryId, state.positionMs);
+            outputPauseRequestedEntry = null;
             if (!outputMarked) {
                 outputMarked = true;
                 PlaybackDiagnostics.success(activeSnapshot.getRequestId(), entryId,
@@ -356,11 +420,31 @@ public final class HostRecoveryController {
                 && activeSongId.equals(state.publishedSongId)) {
             // A running playhead and the host output flag are independent; neither
             // proves audible sound, and this is not a confirmed network buffer event.
+            if (outputProtectionEnabled && outputStall.unconfirmed(entryId, state.positionMs,
+                    monotonicMillis.getAsLong())) {
+                try {
+                    // Same confirmed bridge entry and uninterrupted observed output loss.
+                    // Request native pause exactly once; wait for host confirmation.
+                    host.pause();
+                    outputPauseRequestedEntry = entryId;
+                    PlaybackDiagnostics.success(activeSnapshot.getRequestId(), entryId,
+                            PlaybackDiagnostics.Stage.OUTPUT_PROTECTION, elapsedMs(), "pause=requested");
+                } catch (Throwable error) {
+                    host.onHostError("OUTPUT_PROTECTION", error);
+                    PlaybackDiagnostics.failure(activeSnapshot.getRequestId(), entryId,
+                            PlaybackDiagnostics.Stage.OUTPUT_PROTECTION, elapsedMs(), error);
+                }
+            }
             emitPlaybackOnce(PlaybackState.OUTPUT_UNCONFIRMED, entryId, state.positionMs,
-                    "宿主播放中，音频输出未确认");
+                    entryId.equals(outputPauseRequestedEntry)
+                            ? "持续无输出，已请求暂停，等待椒盐确认"
+                            : "宿主播放中，音频输出未确认");
         } else if (!state.controllerPlaying && (outputConfirmed || lastPlaybackState == PlaybackState.BUFFERING
                 || lastPlaybackState == PlaybackState.OUTPUT_UNCONFIRMED)) {
+            resetOutputProtection();
             emitPlaybackOnce(PlaybackState.PAUSED, entryId, state.positionMs);
+        } else {
+            resetOutputProtection();
         }
     }
 
@@ -369,16 +453,23 @@ public final class HostRecoveryController {
                 && !activeSnapshot.getRequestId().equals(failedRequestId);
     }
 
+    private void clearDescriptorTrace() {
+        try { host.onDescriptorCurrent(null, null, false, false); }
+        catch (Throwable ignored) { /* diagnostic only */ }
+    }
+
     private boolean canObserve() {
         return canDispatch() && dispatchedRequestId != null;
     }
 
     private void invalidateHostConfirmation() {
+        clearDescriptorTrace();
         dispatchedRequestId = null;
         hostInstance = null;
         readinessRequested = false;
         queueConfirmed = false;
         outputConfirmed = false;
+        resetOutputProtection();
         lastPlaybackState = null;
         lastPlaybackEntryId = null;
         lastPlaybackPositionMs = -1L;
@@ -428,6 +519,7 @@ public final class HostRecoveryController {
         if (!canDispatch()) {
             return;
         }
+        clearDescriptorTrace();
         failedRequestId = activeSnapshot.getRequestId();
         emitEvenAfterFailure(PlaybackState.FAILED, reason);
     }

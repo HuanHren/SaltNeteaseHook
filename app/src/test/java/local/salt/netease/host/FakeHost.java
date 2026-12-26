@@ -27,6 +27,8 @@ final class FakeHost implements HostRecoveryController.Host {
     int readinessRequests;
     int reads;
     int pauses;
+    String descriptorEntry;
+    String descriptorQueue;
 
     @Override
     public HostCapabilities getCapabilities() {
@@ -66,6 +68,12 @@ final class FakeHost implements HostRecoveryController.Host {
             throw new IllegalStateException("state read failed");
         }
         return state;
+    }
+
+    @Override
+    public void onDescriptorCurrent(QueueSnapshot snapshot, QueueEntry entry, boolean playing, boolean buffering) {
+        descriptorQueue = snapshot == null ? null : snapshot.getQueueId();
+        descriptorEntry = entry == null ? null : entry.getEntryId();
     }
 
     @Override

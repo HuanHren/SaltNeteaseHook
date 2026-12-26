@@ -52,7 +52,7 @@ fun DailyScreen(
         val horizontal = if (maxWidth >= 600.dp) 24.dp else 16.dp
         LazyColumn(
             Modifier.widthIn(max = 880.dp).fillMaxSize().align(Alignment.TopCenter).testTag("daily-detail"),
-            contentPadding = PaddingValues(start = horizontal, end = horizontal, top = 8.dp, bottom = 144.dp),
+            contentPadding = PaddingValues(start = horizontal, end = horizontal, top = 8.dp, bottom = bridgeFooterInset(144.dp)),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item { DiscoveryPageHeader("每日推荐", onBack) }

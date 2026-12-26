@@ -7,6 +7,7 @@ import local.salt.netease.ncmapi.internal.albumFrom
 import local.salt.netease.ncmapi.internal.artistFrom
 import local.salt.netease.ncmapi.model.PlaylistCategory
 import local.salt.netease.ncmapi.model.RankingSummary
+import local.salt.netease.ncmapi.model.RankingTrackPreview
 import local.salt.netease.ncmapi.model.ArtistRanking
 import local.salt.netease.ncmapi.model.StylePreference
 import local.salt.netease.ncmapi.model.DiscoveryPage
@@ -70,7 +71,7 @@ public class RecommendApi internal constructor(private val transport: NcmTranspo
         val response = transport.request(
             NcmRequest("/weapi/toplist", sessionMode = SessionMode.OPTIONAL),
         )
-        return response.body.objects("list").map(::playlistFrom)
+        return response.body.objects("list").map(::rankingPlaylistFrom)
     }
 
     public suspend fun personalFm(): List<Song> {
@@ -186,8 +187,25 @@ public class RecommendApi internal constructor(private val transport: NcmTranspo
 
     public suspend fun rankingSummaries(): List<RankingSummary> =
         transport.request(NcmRequest("/weapi/toplist/detail", sessionMode = SessionMode.OPTIONAL))
-            .body.objects("list").map { RankingSummary(playlistFrom(it), it.string("updateFrequency")) }
+            .body.objects("list").map { item ->
+                val playlist = rankingPlaylistFrom(item)
+                RankingSummary(playlist, playlist.rankingUpdateFrequency)
+            }
             .filter { it.playlist.id > 0 }.distinctBy { it.playlist.id }
+
+    private fun rankingPlaylistFrom(item: JsonObject): PlaylistBrief = playlistFrom(item).copy(
+        rankingPreview = item.array("tracks").orEmpty().take(3).mapIndexedNotNull { index, value ->
+            val track = value as? JsonObject ?: return@mapIndexedNotNull null
+            val title = (track["first"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() }
+                ?: return@mapIndexedNotNull null
+            RankingTrackPreview(index + 1, title, (track["second"] as? kotlinx.serialization.json.JsonPrimitive)
+                ?.takeIf { it.isString }?.content?.takeIf { it.isNotBlank() })
+        },
+        rankingUpdateFrequency = item.string("updateFrequency")?.takeIf { it.isNotBlank() },
+        rankingRecommended = item.bool("opRecommend"),
+        rankingToplistType = item.string("ToplistType")?.takeIf { it in setOf("S", "N", "O", "H") },
+    )
 
     public suspend fun artistRankings(region: Int = 1): List<ArtistRanking> {
         require(region in 1..4)

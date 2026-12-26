@@ -63,7 +63,8 @@ class NcmBridgeRepository private constructor(
     override suspend fun recommendedPlaylists(): List<PlaylistUi> =
         client.recommend.dailyPlaylists().map { it.toUi() }
 
-    override suspend fun rankings(): List<PlaylistUi> = client.recommend.rankings().map { it.toUi() }
+    override suspend fun rankings(): List<PlaylistUi> =
+        client.recommend.rankingSummaries().map { it.playlist.toUi() }
 
     override suspend fun hotPlaylists(): List<PlaylistUi> =
         client.recommend.topPlaylists().map { it.toUi() }
@@ -756,6 +757,10 @@ private fun PlaylistBrief.toUi() = PlaylistUi(
     creatorId = creatorId,
     description = description,
     tags = tags,
+    rankingPreview = rankingPreview,
+    rankingUpdateFrequency = rankingUpdateFrequency,
+    rankingRecommended = rankingRecommended,
+    rankingToplistType = rankingToplistType,
 )
 
 internal fun SearchType.toNcmSearchType(): local.salt.netease.ncmapi.model.SearchType = when (this) {

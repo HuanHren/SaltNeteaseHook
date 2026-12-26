@@ -12,6 +12,9 @@ import de.robv.android.xposed.XposedBridge;
 import de.robv.android.xposed.XposedHelpers;
 import de.robv.android.xposed.callbacks.XC_LoadPackage.LoadPackageParam;
 import local.salt.netease.host.HostObservationRegistry;
+import local.salt.netease.host.HostSidebarObservation;
+import local.salt.netease.host.HostSidebarNativeExperiment;
+import local.salt.netease.host.HostFdTraceExperiment;
 import local.salt.netease.host.HostMetadataHooks;
 import local.salt.netease.host.HostServiceKeeper;
 import local.salt.netease.host.SaltHostContract;
@@ -43,6 +46,8 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                 protected void afterHookedMethod(MethodHookParam param) {
                     Activity activity = (Activity) param.thisObject;
                     initializeForSupportedHost(activity);
+                    HostSidebarObservation.onStarted(activity);
+                    HostSidebarNativeExperiment.onStarted(activity);
                 }
             });
             XposedHelpers.findAndHookMethod(MAIN_ACTIVITY, loadPackageParam.classLoader,
@@ -50,6 +55,8 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                 @Override
                 protected void beforeHookedMethod(MethodHookParam param) {
                     Activity activity = (Activity) param.thisObject;
+                    HostSidebarObservation.onStopped(activity);
+                    HostSidebarNativeExperiment.onStopped(activity);
                     HostUi.detach(activity);
                 }
                  });
@@ -74,7 +81,7 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                 HostUi.attach(activity);
                 // Bounded retries may have been exhausted while the Activity was away.
                 // Re-arm only on the ordinary supported host lifecycle, not a background timer.
-                HostServiceKeeper.connect(activity);
+                HostServiceKeeper.rearmExisting();
                 HostBridgeConnector.connect(activity);
                 runRequestedLocalProbe(activity);
             }
@@ -103,9 +110,21 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
             HostObservationRegistry.beginHostInitialization(contract);
             installObserverHooks(classLoader, contract);
             HostMetadataHooks.install(activity, classLoader, contract);
+            HostSidebarObservation.install(activity, classLoader, contract);
+            // A failure to prepare the opt-in experiment must never block the floating entry.
+            try {
+                HostSidebarNativeExperiment.prepare(activity, classLoader, contract);
+            } catch (Throwable error) {
+                XposedBridge.log(TAG + ": SIDEBAR_NATIVE state=PREPARE_UNAVAILABLE:"
+                        + error.getClass().getSimpleName());
+            }
+            try {
+                HostFdTraceExperiment.prepare(activity, classLoader, contract);
+            } catch (Throwable ignored) {
+                XposedBridge.log(TAG + ": FD_TRACE setup unavailable");
+            }
             initialized = true;
             HostUi.attach(activity);
-            HostServiceKeeper.connect(activity);
             HostBridgeConnector.connect(activity);
             runRequestedLocalProbe(activity);
         } catch (PackageManager.NameNotFoundException error) {

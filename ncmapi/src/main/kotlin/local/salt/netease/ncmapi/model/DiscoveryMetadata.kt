@@ -17,6 +17,9 @@ public data class HeartModeEntry(
 
 public data class PlaylistCategory(public val name: String, public val group: String?)
 
+/** Position is the returned array index (one-based), never a fabricated rank movement. */
+public data class RankingTrackPreview(public val position: Int, public val title: String, public val artist: String?)
+
 public data class RankingSummary(public val playlist: PlaylistBrief, public val updateFrequency: String?)
 
 public data class ArtistRanking(public val artist: Artist, public val rank: Int, public val lastRank: Int?, public val score: Long?)

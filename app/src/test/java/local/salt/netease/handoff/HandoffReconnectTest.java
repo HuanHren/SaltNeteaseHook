@@ -128,6 +128,8 @@ public class HandoffReconnectTest {
         FakeHandoffService replacement = new FakeHandoffService();
         connection.onServiceConnected(component(context), replacement);
         assertNotNull(replacement.registeredHost);
+        assertEquals(Arrays.asList(Context.BIND_AUTO_CREATE, Context.BIND_AUTO_CREATE,
+                Context.BIND_AUTO_CREATE), context.bindingFlags);
     }
 
     @Test
@@ -163,6 +165,7 @@ public class HandoffReconnectTest {
     private static final class TestContext extends ContextWrapper {
         private final List<Boolean> bindResults;
         private final List<ServiceConnection> connections = new ArrayList<>();
+        private final List<Integer> bindingFlags = new ArrayList<>();
         private int bindAttempts;
         private int unbindAttempts;
 
@@ -179,6 +182,7 @@ public class HandoffReconnectTest {
         @Override
         public boolean bindService(Intent service, ServiceConnection connection, int flags) {
             connections.add(connection);
+            bindingFlags.add(flags);
             int index = Math.min(bindAttempts, bindResults.size() - 1);
             bindAttempts++;
             return bindResults.get(index);

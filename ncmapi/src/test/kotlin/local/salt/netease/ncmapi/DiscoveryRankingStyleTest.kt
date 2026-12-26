@@ -29,6 +29,27 @@ class DiscoveryRankingStyleTest {
         transport.close()
     }
 
+    @Test fun listRankingPreviewUsesOnlyReturnedFirstThreeOrderedRows() = runTest {
+        val transport = mockTransport(MockEngine { request ->
+            assertTrue(request.url.encodedPath in listOf("/weapi/toplist", "/weapi/toplist/detail"))
+            respond("""{"code":200,"list":[{"id":7,"name":"fixture chart","updateFrequency":"每日更新","ToplistType":"S","opRecommend":true,
+                "tracks":[{"first":"fixture A","second":"artist A"},{"first":123},{"first":"fixture C","second":false},
+                {"first":"fixture D"}]},{"id":8,"name":"no preview"}]}""")
+        })
+        val api = RecommendApi(transport)
+        for (lists in listOf(api.rankings(), api.rankingSummaries().map { it.playlist })) {
+            assertEquals(listOf(1, 3), lists.first().rankingPreview.map { it.position })
+            assertEquals(listOf("fixture A", "fixture C"), lists.first().rankingPreview.map { it.title })
+            assertEquals(listOf("artist A", null), lists.first().rankingPreview.map { it.artist })
+            assertEquals("每日更新", lists.first().rankingUpdateFrequency)
+            assertEquals("S", lists.first().rankingToplistType)
+            assertEquals(true, lists.first().rankingRecommended)
+            assertTrue(lists.last().rankingPreview.isEmpty())
+            assertNull(lists.last().rankingUpdateFrequency)
+        }
+        transport.close()
+    }
+
     @Test fun cursorOnlyAdvancesWhenServiceIndicatesProgress() = runTest {
         val transport = mockTransport(MockEngine { request ->
             when (request.url.encodedPath) {

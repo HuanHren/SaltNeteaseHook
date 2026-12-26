@@ -52,6 +52,10 @@ public data class PlaylistBrief(
     val subscribed: Boolean = false,
     val description: String? = null,
     val tags: List<String> = emptyList(),
+    val rankingPreview: List<RankingTrackPreview> = emptyList(),
+    val rankingUpdateFrequency: String? = null,
+    val rankingRecommended: Boolean? = null,
+    val rankingToplistType: String? = null,
 )
 
 public data class PlaylistDetail(

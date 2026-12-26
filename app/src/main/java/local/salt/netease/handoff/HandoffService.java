@@ -2,6 +2,9 @@ package local.salt.netease.handoff;
 
 import android.app.Service;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
+import androidx.core.content.pm.PackageInfoCompat;
+import local.salt.netease.host.SaltHostContract;
 import android.net.Uri;
 import android.os.Binder;
 import android.os.IBinder;
@@ -19,6 +22,18 @@ import local.salt.netease.playback.QueueSnapshot;
 /** UID-checked, transactional IPC boundary between the module UI and injected host processes. */
 public final class HandoffService extends Service {
     private static final String TAG = "SaltNeteaseHandoff";
+
+    /** Optional optimization only for the exact host with a verified artwork ABI.
+     * A visibility/version lookup failure never affects audio queue submission. */
+    private boolean nativeArtworkSupported() {
+        try {
+            PackageInfo info = getPackageManager().getPackageInfo(HandoffContract.HOST_PACKAGE, 0);
+            SaltHostContract contract = SaltHostContract.forVersion(PackageInfoCompat.getLongVersionCode(info));
+            return contract != null && contract.hasNativeMetadataAbi();
+        } catch (Exception unavailable) {
+            return false;
+        }
+    }
 
     private final IHandoffService.Stub binder = new IHandoffService.Stub() {
         private IHostCommand host;
@@ -87,7 +102,7 @@ public final class HandoffService extends Service {
                 QueueSnapshot snapshot = grantAudioPermissions(manifest, grantedAudio);
                 Log.i(TAG, "Manifest ready: entries=" + snapshot.getEntries().size()
                         + " audioGrants=" + grantedAudio.size());
-                HostMetadataBridge.stage(snapshot);
+                HostMetadataBridge.stage(snapshot, nativeArtworkSupported());
                 host.submit(manifestUri, callback);
                 Log.i(TAG, "Host dispatch returned");
             } catch (Exception error) {

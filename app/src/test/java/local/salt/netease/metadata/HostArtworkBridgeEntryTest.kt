@@ -34,7 +34,7 @@ class HostArtworkBridgeEntryTest {
         val finish = CountDownLatch(1)
         try {
             val snapshot = fixtureQueue()
-            HostMetadataBridge.stage(snapshot)
+            HostMetadataBridge.stage(snapshot, null)
             val extras = fixtureRequest(snapshot)
             val fetchCount = AtomicInteger()
             val payload = byteArrayOf(10, 11, 12)
@@ -53,7 +53,7 @@ class HostArtworkBridgeEntryTest {
             assertEquals(1, fetchCount.get())
 
             val replacement = fixtureQueue()
-            HostMetadataBridge.stage(replacement)
+            HostMetadataBridge.stage(replacement, null)
             assertNull(pool.submit(Callable { HostMetadataBridge.read(extras, fetch) }).get(5, TimeUnit.SECONDS))
             assertEquals(1, fetchCount.get())
             client.session.clearLocal()
@@ -79,7 +79,7 @@ class HostArtworkBridgeEntryTest {
         val release = CountDownLatch(1)
         try {
             val snapshot = fixtureQueue()
-            HostMetadataBridge.stage(snapshot)
+            HostMetadataBridge.stage(snapshot, null)
             val extras = fixtureRequest(snapshot)
             val read = pool.submit(Callable {
                 HostMetadataBridge.read(extras) {
@@ -94,7 +94,7 @@ class HostArtworkBridgeEntryTest {
             HostMetadataBridge.clear()
             release.countDown()
             val replacement = fixtureQueue()
-            HostMetadataBridge.stage(replacement)
+            HostMetadataBridge.stage(replacement, null)
             val bad = fixtureRequest(replacement)
             assertNull(pool.submit(Callable {
                 HostMetadataBridge.read(bad) { throw AssertionError("synthetic worker error") }
@@ -125,7 +125,7 @@ class HostArtworkBridgeEntryTest {
         val pool = Executors.newSingleThreadExecutor()
         try {
             val snapshot = fixtureQueue(2)
-            HostMetadataBridge.stage(snapshot)
+            HostMetadataBridge.stage(snapshot, null)
             val old = fixtureRequest(snapshot, 0)
             val next = fixtureRequest(snapshot, 1)
             val fetched = AtomicInteger()
@@ -171,7 +171,7 @@ class HostArtworkBridgeEntryTest {
         val fetches = AtomicInteger()
         try {
             val snapshot = fixtureQueue()
-            HostMetadataBridge.stage(snapshot)
+            HostMetadataBridge.stage(snapshot, null)
             val extras = fixtureRequest(snapshot)
             val transport: (java.net.URI) -> ArtworkResult = {
                 fetches.incrementAndGet()
@@ -203,9 +203,126 @@ class HostArtworkBridgeEntryTest {
         }
     }
 
+    @Test fun stageAndAdvancePrewarmOnlyCurrentAndReadUsesSameFlight() = runBlocking {
+        val client = NeteaseClient.create(sessionStore = InMemorySessionStore(StoredSession(
+            accountId = 42, generation = 3, cookies = mapOf("MUSIC_U" to "synthetic-token"))))
+        client.session.initialize()
+        HostMetadataBridge.initialize(client)
+        val pool = Executors.newSingleThreadExecutor()
+        val startedFirst = CountDownLatch(1)
+        val startedSecond = CountDownLatch(1)
+        val releaseFirst = CountDownLatch(1)
+        val releaseSecond = CountDownLatch(1)
+        val fetched = AtomicInteger()
+        try {
+            val snapshot = fixtureQueue(2)
+            val transport: (java.net.URI) -> ArtworkResult = { uri ->
+                fetched.incrementAndGet()
+                when (uri.path) {
+                    "/fixture0.png" -> {
+                        startedFirst.countDown()
+                        check(releaseFirst.await(5, TimeUnit.SECONDS))
+                        ArtworkResult(byteArrayOf(10), ArtworkOutcome.READY)
+                    }
+                    "/fixture1.png" -> {
+                        startedSecond.countDown()
+                        check(releaseSecond.await(5, TimeUnit.SECONDS))
+                        ArtworkResult(byteArrayOf(20), ArtworkOutcome.READY)
+                    }
+                    else -> error("unexpected synthetic image")
+                }
+            }
+            HostMetadataBridge.stage(snapshot, transport)
+            assertTrue(startedFirst.await(5, TimeUnit.SECONDS))
+            assertEquals(1, fetched.get())
+            assertEquals(1L, startedSecond.count) // No next song prefetch.
+            HostMetadataBridge.stage(snapshot, transport) // Idempotent same active queue.
+            val first = pool.submit(Callable { HostMetadataBridge.read(fixtureRequest(snapshot, 0), transport)?.getByteArray("bytes") })
+            releaseFirst.countDown()
+            assertArrayEquals(byteArrayOf(10), first.get(5, TimeUnit.SECONDS))
+            assertEquals(1, fetched.get())
+
+            HostMetadataBridge.advance(snapshot.requestId, snapshot.queueId, snapshot.entries[1].entryId)
+            assertTrue(startedSecond.await(5, TimeUnit.SECONDS)) // No read triggered this.
+            HostMetadataBridge.advance(snapshot.requestId, snapshot.queueId, snapshot.entries[1].entryId)
+            releaseSecond.countDown()
+            val second = pool.submit(Callable { HostMetadataBridge.read(fixtureRequest(snapshot, 1), transport)?.getByteArray("bytes") })
+            assertArrayEquals(byteArrayOf(20), second.get(5, TimeUnit.SECONDS))
+            val cache = pool.submit(Callable { HostMetadataBridge.read(fixtureRequest(snapshot, 1), transport)?.getByteArray("bytes") })
+            assertArrayEquals(byteArrayOf(20), cache.get(5, TimeUnit.SECONDS))
+            assertEquals(2, fetched.get())
+        } finally {
+            releaseFirst.countDown()
+            releaseSecond.countDown()
+            HostMetadataBridge.clear()
+            pool.shutdownNow()
+            client.close()
+        }
+    }
+
+    @Test fun oldRunningPrewarmCannotPublishOnSwitchOrAfterLogout() = runBlocking {
+        val client = NeteaseClient.create(sessionStore = InMemorySessionStore(StoredSession(
+            accountId = 42, generation = 3, cookies = mapOf("MUSIC_U" to "synthetic-token"))))
+        client.session.initialize()
+        HostMetadataBridge.initialize(client)
+        val pool = Executors.newSingleThreadExecutor()
+        val oldStarted = CountDownLatch(1)
+        val oldFinish = CountDownLatch(1)
+        val newStarted = CountDownLatch(1)
+        val newFinish = CountDownLatch(1)
+        val oldFinished = CountDownLatch(1)
+        val newFinished = CountDownLatch(1)
+        val fetches = AtomicInteger()
+        // Deliberately ignore cancellation inside synthetic transport to prove
+        // cache commit checks protect even sockets that cannot interrupt promptly.
+        fun waitUninterruptibly(latch: CountDownLatch) {
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(6)
+            while (latch.count != 0L && System.nanoTime() < deadline) {
+                try { latch.await(20, TimeUnit.MILLISECONDS) } catch (_: InterruptedException) {}
+            }
+            check(latch.count == 0L)
+        }
+        try {
+            val snapshot = fixtureQueue(2)
+            val transport: (java.net.URI) -> ArtworkResult = { uri ->
+                fetches.incrementAndGet()
+                if (uri.path == "/fixture0.png") {
+                    oldStarted.countDown()
+                    waitUninterruptibly(oldFinish)
+                    oldFinished.countDown()
+                    ArtworkResult(byteArrayOf(10), ArtworkOutcome.READY)
+                } else {
+                    newStarted.countDown()
+                    waitUninterruptibly(newFinish)
+                    newFinished.countDown()
+                    ArtworkResult(byteArrayOf(20), ArtworkOutcome.READY)
+                }
+            }
+            HostMetadataBridge.stage(snapshot, transport)
+            assertTrue(oldStarted.await(5, TimeUnit.SECONDS))
+            HostMetadataBridge.advance(snapshot.requestId, snapshot.queueId, snapshot.entries[1].entryId)
+            assertTrue(newStarted.await(5, TimeUnit.SECONDS))
+            oldFinish.countDown()
+            assertTrue(oldFinished.await(5, TimeUnit.SECONDS))
+            assertNull(pool.submit(Callable { HostMetadataBridge.read(fixtureRequest(snapshot, 0), transport) }).get(5, TimeUnit.SECONDS))
+            client.session.clearLocal()
+            HostMetadataBridge.clear()
+            newFinish.countDown()
+            assertTrue(newFinished.await(5, TimeUnit.SECONDS))
+            assertNull(pool.submit(Callable { HostMetadataBridge.read(fixtureRequest(snapshot, 1), transport) }).get(5, TimeUnit.SECONDS))
+            assertEquals(2, fetches.get())
+        } finally {
+            oldFinish.countDown()
+            newFinish.countDown()
+            HostMetadataBridge.clear()
+            pool.shutdownNow()
+            client.close()
+        }
+    }
+
     private fun fixtureQueue(count: Int = 1): QueueSnapshot {
         val songs = (0 until count).map { i ->
-            Song(90L + i, "Fixture", "Fixture", "Fixture", "https://p1.music.126.net/fixture.png",
+            Song(90L + i, "Fixture", "Fixture", "Fixture", "https://p1.music.126.net/fixture$i.png",
                 3000, 0, true)
         }
         val request = PlaybackRequest.create(songs, 0, 3, "fixture")

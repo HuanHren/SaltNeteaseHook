@@ -95,7 +95,7 @@ fun LibraryScreen(
     val collected = state.collected.visible(state.query, state.sort)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 144.dp),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = bridgeFooterInset(144.dp)),
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         item { SectionTitle("音乐库", "新建", onCreate) }
@@ -327,7 +327,7 @@ fun PlaylistDetailScreen(
             LazyColumn(
                 state = listState,
                 modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = 144.dp),
+                contentPadding = PaddingValues(start = 16.dp, end = 16.dp, bottom = bridgeFooterInset(144.dp)),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 if (detail.playlist.description?.isNotBlank() == true || detail.playlist.tags.isNotEmpty()) {

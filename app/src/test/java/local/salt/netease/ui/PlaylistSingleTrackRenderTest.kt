@@ -5,8 +5,6 @@ package local.salt.netease.ui
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
-import com.moriafly.salt.ui.SaltConfigs
-import com.moriafly.salt.ui.SaltTheme
 import local.salt.netease.ui.model.LibraryUiState
 import local.salt.netease.ui.model.PlaylistDetailUi
 import local.salt.netease.ui.model.PlaylistUi
@@ -33,7 +31,7 @@ class PlaylistSingleTrackRenderTest {
         val detail = PlaylistDetailUi(PlaylistUi(10, "合成歌单", null, 3, "测试", false, false), songs, 3, 3, 0)
         val requests = mutableListOf<Pair<List<String>, Int>>()
         compose.setContent {
-            SaltTheme(configs = SaltConfigs.default(isDarkTheme = false)) {
+            BridgeTheme(darkTheme = false) {
                 PlaylistDetailScreen(state = LibraryUiState(detail = detail), onBack = {}, onLoadMore = {},
                     onPlayAll = { requests += songs.map { it.entryId } to 0 },
                     onPlayFrom = { batch, index -> requests += batch.map { it.entryId } to index },
