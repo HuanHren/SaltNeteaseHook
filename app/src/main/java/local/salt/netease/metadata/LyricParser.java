@@ -28,21 +28,38 @@ public final class LyricParser {
 
     public static LyricDocument parseLrc(long songId, String entryId, long resourceVersion,
                                          String raw) throws LyricParseException {
+        return parseLrc(songId, entryId, resourceVersion, raw, false);
+    }
+
+    /** Display and host exports can keep valid rows. Never invent or clamp a timestamp. */
+    public static LyricDocument parseDisplayLrc(long songId, String entryId, long resourceVersion,
+                                                String raw) throws LyricParseException {
+        return parseLrc(songId, entryId, resourceVersion, raw, true);
+    }
+
+    private static LyricDocument parseLrc(long songId, String entryId, long resourceVersion,
+                                          String raw, boolean skipInvalidRows) throws LyricParseException {
         if (raw == null || raw.trim().isEmpty()) {
             return LyricDocument.empty(songId, entryId, resourceVersion, raw, true);
         }
         List<TimedText> parsed = new ArrayList<>();
         String[] lines = raw.replace("\r\n", "\n").replace('\r', '\n').split("\n", -1);
         int order = 0;
-        for (String line : lines) {
+        int kept = 0;
+        rows: for (String line : lines) {
             Matcher matcher = LRC_TAG.matcher(line);
             List<Long> starts = new ArrayList<>();
             int end = 0;
             while (matcher.find()) {
-                long start = timestamp(matcher);
-                starts.add(start);
+                try {
+                    starts.add(timestamp(matcher));
+                } catch (LyricParseException invalid) {
+                    if (!skipInvalidRows) throw invalid;
+                    continue rows;
+                }
                 end = matcher.end();
             }
+            lines[kept++] = line;
             if (starts.isEmpty()) {
                 order++;
                 continue;
@@ -56,6 +73,14 @@ public final class LyricParser {
         List<LyricLine> result = new ArrayList<>();
         for (TimedText value : parsed) {
             result.add(new LyricLine(value.start, value.text, "", "", null));
+        }
+        if (kept < lines.length) {
+            StringBuilder cleaned = new StringBuilder(raw.length());
+            for (int i = 0; i < kept; i++) {
+                if (i > 0) cleaned.append('\n');
+                cleaned.append(lines[i]);
+            }
+            raw = cleaned.toString();
         }
         return new LyricDocument(songId, entryId, resourceVersion, result, raw, "", result.isEmpty());
     }
@@ -135,8 +160,8 @@ public final class LyricParser {
             if (seconds >= 60L || fraction >= 1000L) {
                 throw new LyricParseException("Invalid LRC timestamp");
             }
-            return minutes * 60_000L + seconds * 1000L + fraction;
-        } catch (NumberFormatException error) {
+            return Math.addExact(Math.multiplyExact(minutes, 60_000L), seconds * 1000L + fraction);
+        } catch (NumberFormatException | ArithmeticException error) {
             throw new LyricParseException("Invalid LRC timestamp");
         }
     }

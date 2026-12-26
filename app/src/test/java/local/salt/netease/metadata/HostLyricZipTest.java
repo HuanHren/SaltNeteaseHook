@@ -11,6 +11,28 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipInputStream;
 
 public class HostLyricZipTest {
+    @Test public void badTimeOnOneLineDoesNotHideOtherTimedLines() throws Exception {
+        String raw = "[00:01.50]fixture A\r\n[00:99.00]invalid\r\n[00:03.00]fixture B";
+        byte[] bytes = HostLyricZip.build(90, "fixture", raw, null, null);
+        assertNotNull(bytes);
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            assertEquals("track.lrc", zip.getNextEntry().getName());
+            assertEquals("[00:01.50]fixture A\n[00:03.00]fixture B",
+                    new String(zip.readAllBytes(), StandardCharsets.UTF_8));
+        }
+    }
+
+    @Test public void overflowingTimestampCannotSuppressValidOriginalOrBecomeAnotherTime() throws Exception {
+        String raw = "[9223372036854775807:00.00]invalid\n[00:03.00]fixture";
+        byte[] bytes = HostLyricZip.build(90, "fixture", raw, null, null);
+        assertNotNull(bytes);
+        try (ZipInputStream zip = new ZipInputStream(new ByteArrayInputStream(bytes))) {
+            assertEquals("track.lrc", zip.getNextEntry().getName());
+            assertEquals("[00:03.00]fixture", new String(zip.readAllBytes(), StandardCharsets.UTF_8));
+        }
+        assertNull(HostLyricZip.build(90, "fixture", "[00:99.00]invalid", null, null));
+    }
+
     @Test public void nativeTrackEntriesContainOnlySuppliedSyntheticText() throws Exception {
         byte[] bytes = HostLyricZip.build(90, "fixture", "[00:01.50]synthetic line",
                 "[00:01.50]synthetic translation", "[00:01.50]synthetic spelling");

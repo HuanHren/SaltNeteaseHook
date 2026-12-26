@@ -725,7 +725,7 @@ internal fun toLyricPreviewUi(
 }
 
 private fun parseLrcOrEmpty(song: SongUi, raw: String?) = try {
-    local.salt.netease.metadata.LyricParser.parseLrc(song.songId, song.entryId, 0L, raw)
+    local.salt.netease.metadata.LyricParser.parseDisplayLrc(song.songId, song.entryId, 0L, raw)
 } catch (_: local.salt.netease.metadata.LyricParseException) {
     local.salt.netease.metadata.LyricDocument.empty(
         song.songId, song.entryId, 0L, raw, raw.isNullOrBlank(),
