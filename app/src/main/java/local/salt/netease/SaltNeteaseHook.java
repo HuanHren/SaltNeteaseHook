@@ -70,6 +70,21 @@ public final class SaltNeteaseHook implements IXposedHookLoadPackage {
                         }
                     }
                 }));
+        // Detect manual interaction without intercepting gestures or altering the host UI.
+        // If unavailable, late refresh stays disabled and the floating entrance remains.
+        try {
+            XposedHelpers.findAndHookMethod(Activity.class, "onUserInteraction", new XC_MethodHook() {
+                @Override protected void beforeHookedMethod(MethodHookParam param) {
+                    Activity a = (Activity) param.thisObject;
+                    if (MAIN_ACTIVITY.equals(a.getClass().getName())) {
+                        HostSidebarNativeExperiment.onUserInteraction(a);
+                    }
+                }
+            });
+            HostSidebarNativeExperiment.interactionObservationAvailable();
+        } catch (Throwable ignored) {
+            XposedBridge.log(TAG + ": SIDEBAR_NATIVE state=INTERACTION_OBSERVATION_UNAVAILABLE");
+        }
         try {
             XposedHelpers.findAndHookMethod(MAIN_ACTIVITY, loadPackageParam.classLoader,
                     "onStart", new XC_MethodHook() {

@@ -7,6 +7,8 @@ import android.net.Uri;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
+import android.media.AudioManager;
 import android.widget.Toast;
 
 import java.io.FileInputStream;
@@ -35,8 +37,6 @@ import static local.salt.netease.host.SidebarAbiReflection.requireMethod;
  */
 public final class HostSidebarNativeExperiment {
     private static final long VERSION = 2026122401L;
-    // Post-update provider cold start measured ~1.24s. No repeated wait; a deadline keeps fallback safe.
-    private static final long BEFORE_CONTENT_BUDGET_MS = 1600L;
     private static final String EXACT_APK_SHA256 =
             "c2353bb3ba39495aaa7061607b12a314a5885e73a715fccde1af60d059566a46";
     private static final String SCOPE_TOKEN = "local.salt.netease.sidebar.native.scope";
@@ -54,6 +54,85 @@ public final class HostSidebarNativeExperiment {
     private static boolean rendering;
     private static boolean failed;
     private static boolean nativeInstalled;
+    private static Application verifierApp;
+    private static boolean interactionObservationAvailable;
+    private static boolean refreshScheduled;
+    private static final SidebarColdRecovery<Activity> COLD = new SidebarColdRecovery<>();
+
+    public static void interactionObservationAvailable() {
+        interactionObservationAvailable = true;
+    }
+
+    public static void onUserInteraction(Activity activity) {
+        if (mainThread()) COLD.interacted(activity);
+    }
+
+    /** Called only after the existing authenticated HandoffService registration succeeds. */
+    public static void onBridgeReady() {
+        if (!mainThread()) return;
+        COLD.bridgeReady();
+        maybeRetryVerification();
+    }
+
+    private static void maybeRetryVerification() {
+        if (!nativeInstalled && verifierApp != null && COLD.takeRetry()) {
+            logOnce("CONFIG_RETRY_AFTER_BRIDGE_READY");
+            startVerifier(verifierApp);
+        }
+    }
+
+    private static void transientVerificationUnavailable(String reason) {
+        logOnce(reason);
+        COLD.transientUnavailable();
+        maybeRetryVerification();
+    }
+
+    private static void terminalVerificationUnavailable(String reason) {
+        COLD.terminal();
+        logOnce(reason);
+    }
+
+    /** A late, verified hook may have missed the first Compose tree. Recreate the normal
+     * Activity at most once, only while fresh, untouched, foreground and audio idle.
+     * Never force-stop, change playback, or manipulate an already-remembered slot tree. */
+    private static void scheduleVerifiedRefresh() {
+        Activity candidate = active.get();
+        if (refreshScheduled || !interactionObservationAvailable || !usable(candidate)
+                || !COLD.canRefresh(candidate, SystemClock.elapsedRealtime())) return;
+        refreshScheduled = true;
+        MAIN.postDelayed(() -> {
+            if (candidate != active.get() || !usable(candidate)
+                    || !candidate.hasWindowFocus()
+                    || !COLD.canRefresh(candidate, SystemClock.elapsedRealtime())) {
+                logOnce("LATE_REFRESH_SKIPPED");
+                return;
+            }
+            Thread idleProbe = new Thread(() -> {
+                boolean idle = false;
+                try {
+                    AudioManager audio = (AudioManager) candidate.getApplicationContext()
+                            .getSystemService(android.content.Context.AUDIO_SERVICE);
+                    idle = audio != null && !audio.isMusicActive();
+                } catch (Throwable ignored) {}
+                final boolean confirmedIdle = idle;
+                MAIN.post(() -> {
+                    boolean safe = confirmedIdle && usable(candidate) && candidate == active.get()
+                            && candidate.hasWindowFocus() && !candidate.isChangingConfigurations();
+                    if (!COLD.takeRefresh(candidate, SystemClock.elapsedRealtime(), safe)) {
+                        logOnce("LATE_REFRESH_SKIPPED");
+                        return;
+                    }
+                    try {
+                        logOnce("LATE_VERIFIED_ACTIVITY_REFRESH");
+                        candidate.recreate();
+                    } catch (Throwable error) {
+                        logOnce("LATE_REFRESH_FAILED:" + error.getClass().getSimpleName());
+                    }
+                });
+            }, "SaltNeteaseSidebarIdleProbe");
+            idleProbe.start();
+        }, 150L);
+    }
     private static final SidebarEntryVisibility<Activity> VISIBILITY = new SidebarEntryVisibility<>();
     private static final WeakHashMap<Object, WeakReference<Activity>> CALLBACK_OWNERS = new WeakHashMap<>();
 
@@ -78,6 +157,7 @@ public final class HostSidebarNativeExperiment {
     static void noteObservedParent(boolean inserting) {
         if (!mainThread()) return;
         try {
+            if (!nativeInstalled && inserting) COLD.missed(active.get());
             logOnce("PARENT_OBSERVED_" + (nativeInstalled ? "AFTER_INSTALL_" : "BEFORE_INSTALL_")
                     + (inserting ? "INSERTING" : "REMEMBERED"));
         } catch (Throwable ignored) {
@@ -100,71 +180,89 @@ public final class HostSidebarNativeExperiment {
     public static void prepare(Application app, SaltHostContract contract) {
         if (attempted || !mainThread() || contract != SaltHostContract.forVersion(VERSION)) return;
         logOnce("PREPARE_STARTED");
-        ClassLoader loader = app.getClassLoader();
-        String apk = app.getApplicationInfo().sourceDir;
-        String[] splits = app.getApplicationInfo().splitSourceDirs;
+        verifierApp = app;
+        attempted = true;
         app.registerActivityLifecycleCallbacks(new Application.ActivityLifecycleCallbacks() {
             @Override public void onActivityCreated(Activity a, Bundle state) {}
             @Override public void onActivityStarted(Activity a) {}
-            @Override public void onActivityResumed(Activity a) {}
+            @Override public void onActivityResumed(Activity a) {
+                if (a == active.get() && nativeInstalled) scheduleVerifiedRefresh();
+            }
             @Override public void onActivityPaused(Activity a) {}
             @Override public void onActivitySaveInstanceState(Activity a, Bundle state) {}
             @Override public void onActivityStopped(Activity a) { onStopped(a); }
             @Override public void onActivityDestroyed(Activity a) { VISIBILITY.clear(a); onStopped(a); }
         });
+        startVerifier(app);
+    }
+
+    private static void startVerifier(Application app) {
+        ClassLoader loader = app.getClassLoader();
+        String apk = app.getApplicationInfo().sourceDir;
+        String[] splits = app.getApplicationInfo().splitSourceDirs;
         Thread worker = new Thread(() -> {
+            Bundle config;
             try {
-                Bundle config;
-                try {
-                    config = HostOptionRead.read(() -> app.getContentResolver().call(
-                            Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
-                            NativeSidebarPreferences.READ_METHOD, null, null),
-                            () -> MAIN.post(() -> logOnce("CONFIG_RETRY")));
-                    if (config == null || !config.containsKey(NativeSidebarPreferences.REQUESTED_KEY)) {
-                        MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:NO_RESULT"));
-                        return;
-                    }
-                    if (!config.getBoolean(NativeSidebarPreferences.REQUESTED_KEY, false)) {
-                        MAIN.post(() -> logOnce("DISABLED"));
-                        return;
-                    }
-                } catch (Throwable error) {
-                    if (error instanceof InterruptedException) Thread.currentThread().interrupt();
-                    MAIN.post(() -> logOnce("CONFIG_UNAVAILABLE:" + error.getClass().getSimpleName()));
+                config = HostOptionRead.read(() -> app.getContentResolver().call(
+                        Uri.parse("content://" + HandoffContract.MANIFEST_AUTHORITY),
+                        NativeSidebarPreferences.READ_METHOD, null, null),
+                        () -> MAIN.post(() -> logOnce("CONFIG_RETRY")));
+                if (config == null) {
+                    MAIN.post(() -> transientVerificationUnavailable("CONFIG_UNAVAILABLE:NO_RESULT"));
                     return;
                 }
-                try {
-                    if ((splits != null && splits.length > 0) || !EXACT_APK_SHA256.equals(sha256(apk))) {
-                        MAIN.post(() -> logOnce("APK_MISMATCH"));
-                        return;
-                    }
-                    STARTUP.verified(() -> install(app, loader), MAIN::post);
-                } catch (Throwable error) {
-                    MAIN.post(() -> logOnce("APK_UNAVAILABLE:" + error.getClass().getSimpleName()));
+                if (!config.containsKey(NativeSidebarPreferences.REQUESTED_KEY)) {
+                    MAIN.post(() -> terminalVerificationUnavailable("CONFIG_INVALID"));
+                    return;
                 }
-            } finally {
-                STARTUP.unavailable();
+                if (!config.getBoolean(NativeSidebarPreferences.REQUESTED_KEY, false)) {
+                    MAIN.post(() -> terminalVerificationUnavailable("DISABLED"));
+                    return;
+                }
+            } catch (IllegalArgumentException unavailable) {
+                MAIN.post(() -> transientVerificationUnavailable("CONFIG_UNAVAILABLE:IllegalArgumentException"));
+                return;
+            } catch (Throwable error) {
+                if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+                MAIN.post(() -> terminalVerificationUnavailable("CONFIG_UNAVAILABLE:" + error.getClass().getSimpleName()));
+                return;
+            }
+            try {
+                if ((splits != null && splits.length > 0) || !EXACT_APK_SHA256.equals(sha256(apk))) {
+                    MAIN.post(() -> terminalVerificationUnavailable("APK_MISMATCH"));
+                    return;
+                }
+                STARTUP.verified(() -> {
+                    install(app, loader);
+                    if (nativeInstalled) {
+                        COLD.verified();
+                        scheduleVerifiedRefresh();
+                    } else {
+                        COLD.terminal();
+                    }
+                }, MAIN::post);
+            } catch (Throwable error) {
+                MAIN.post(() -> terminalVerificationUnavailable("APK_UNAVAILABLE:" + error.getClass().getSimpleName()));
             }
         }, "SaltNeteaseSidebarVerify");
         worker.start();
-        attempted = true;
     }
 
-    /** Before initial content, the only wait is bounded worker completion, not Binder or disk. */
+    /** No main-thread wait; consume only results which are already ready. */
     public static void beforeCreate(Activity activity, SaltHostContract contract) {
         if (!mainThread() || contract != SaltHostContract.forVersion(VERSION)) return;
         active = new WeakReference<>(activity);
+        COLD.created(activity, SystemClock.elapsedRealtime());
         logOnce("BEFORE_ACTIVITY_CREATE");
         prepare(activity.getApplication(), contract);
-        if (!STARTUP.beforeContent(BEFORE_CONTENT_BUDGET_MS)) {
-            logOnce("STARTUP_VERIFY_DEADLINE_FALLBACK");
-        }
+        STARTUP.onMainActivity();
     }
 
     public static void onStarted(Activity activity) {
         if (!mainThread()) return;
         active = new WeakReference<>(activity);
         if (attempted) STARTUP.onMainActivity();
+        if (nativeInstalled) scheduleVerifiedRefresh();
         refreshEntry(activity);
     }
 

@@ -17,6 +17,7 @@ import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 
 import local.salt.netease.host.SaltPlayer1300Adapter;
+import local.salt.netease.host.HostSidebarNativeExperiment;
 import local.salt.netease.playback.HostCapabilities;
 import local.salt.netease.playback.PlaybackReceipt;
 import local.salt.netease.playback.QueueSnapshot;
@@ -128,6 +129,9 @@ public final class HostBridgeConnector implements ServiceConnection {
             cancelRebind();
             reconnectBackoff.reset();
             logInfo("HandoffService host registered");
+            // Sidebar recovery is independent and must never affect the authenticated link.
+            try { HostSidebarNativeExperiment.onBridgeReady(); }
+            catch (Throwable ignored) {}
         } catch (Exception error) {
             logInfo("Host registration failed: " + error.getClass().getSimpleName());
             logError(error);

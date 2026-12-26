@@ -30,3 +30,13 @@
 - 紧随其后三次全冷启动，421 / 401 / 449 ms，每次独立进程均观测到 OPT_IN_INSTALLED、PARENT_OBSERVED_AFTER_INSTALL_INSERTING、ROW_CALL_INSERTED、NATIVE_SEQUENCE_COMPLETE、FLOATING_HIDDEN_CONFIRMED。当前实际主界面层级无浮动入口。标准 ADB 点击未能展开侧栏，实际菜单打开与点击仍需复核。
 - Glass SHA-256 E63BFB823E8BCAA86B014C293836D8461975C90862D62D9E1A349EB39DE9B871，6,629,434 bytes；Legacy SHA-256 5E9E152DF0F52F1CBD1EDA1E60C860BE99C29FB6217236517A624312C66590F6，2,778,119 bytes。签名证书与原机一致。
 - 下一步：不要扩大主线程等待或绕过配置访问权限。需要研究不依赖首次 ContentProvider 可用的现代 LSPosed Remote Preferences（旧 XSharedPreferences 已计划移除，迁移需独立验证）；或保留明确的首次升级回退，先打开桥接再冷启椒盐。未经用户认可此限制，不发布为“每次都固定”。
+
+## 第四轮：服务就绪触发的非阻塞恢复（未发布）
+
+- 第三轮首启的既有服务日志提供进一步证据：23:15:20.765 bind requested=false，20.889 CONFIG_UNAVAILABLE；21.021 bind requested=true，21.125 host registered。此证据只支持服务实际可用时间晚于原始配置读取，不能确定系统内部为何首次 acquisition 失败。
+- 不再主线程等待。保留原 UID 校验、参数与 SHA256 精确检查；配置暂不可用时仅在既有服务成功注册后允许一次额外只读验证，明确禁用、权限失败和版本不符不重试。若验证成功但首个 Compose 树错过安装，仅在 exact Activity 未操作、前台、无音乐输出、3.5 秒窗口内允许一次 Android Activity 正常 recreation。无法证实空闲或未挂载时仍保留浮动入口。不发播放/切歌命令、不 force-stop 宿主进程作为应用逻辑。
+- JVM 393 Glass + 393 Legacy + 90 API = 876，零失败。双 Release 构建成功。
+- 三次覆盖安装后的冷启动均通过：首次 513ms，后两次 654ms、547ms；每次均记录尚未安装时的父体观察、OPT_IN_INSTALLED、一次 LATE_VERIFIED_ACTIVITY_REFRESH、ROW_CALL_INSERTED、NATIVE_SEQUENCE_COMPLETE、FLOATING_HIDDEN_CONFIRMED。首轮 23:29:17.894 至 19.009，从准备到浮窗隐藏约 1.12s；过程同一 PID。另三次普通全冷启动为 380、352、341ms，全部完整插入/隐藏、未触发 late refresh。后五次 UI 层级各 0 个浮动入口节点。
+- 真实界面点击复核：旧 test.24 原生行点击已实测；当前新版本的 UI 点击仍未直接通过自动化验证（普通 input 无响应；独立无网络权限的临时 UI 探针安装返回 INSTALL_FAILED_USER_RESTRICTED，已确认未安装，不绕过）。不能将原生完整序列等同于本次实际点击验收。播放中跳过 late refresh 的路径仅自动化策略测试及静态检查，不强行制造真实播放。
+- 第四轮 Glass SHA-256 3BB40F580AF3B4E5EEE3042E41C016BB5C20B8278690209F20BFF10E8BD7833E，6,629,434 bytes；Legacy SHA-256 4093C04C1E24E379FCD65C2556F4D1630C3020B3F324ADD26137E07D9CC1452A，2,778,119 bytes。原证书、16KB 对齐、4 ABI 验证；已安装 Glass APK SHA 完全一致，firstInstallTime 保持。
+- 用户明确 23:17 选择继续修复且暂不发布；仅保留本地候选。
